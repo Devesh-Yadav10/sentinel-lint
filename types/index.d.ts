@@ -30,6 +30,8 @@ export interface ScannedFile {
   text: string;
   /** Set when this file is a symbolic link: the path whose text it has. */
   linkTarget?: string;
+  /** Set for UTF-16 or invalid UTF-8 input that cannot be fixed as UTF-8. */
+  nonUtf8?: boolean;
 }
 
 export interface FindingRelatedLocation {

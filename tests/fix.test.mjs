@@ -527,6 +527,24 @@ test('a file that changed after the scan is not written', async (t) => {
   assert.equal(await readFile(path.join(root, FILE), 'utf8'), 'on: push\n');
 });
 
+test('previews skip non-UTF-8 workflows but allow a literal replacement character', async (t) => {
+  const text = `# \ufffd\r\n${HEAD}      - run: echo "${TITLE}"`;
+  for (const bytes of [
+    Buffer.concat([Buffer.from('# '), Buffer.from([0xe9]), Buffer.from(text)]),
+    Buffer.from(`\ufeff${text}`, 'utf16le'),
+    Buffer.from(text, 'utf16le'),
+  ]) {
+    const root = await makeTree(t, repo(bytes));
+    const preview = await runCli(['scan', root, '--fix-dry-run'], root);
+    assert.equal(preview.stdout, '');
+    assert.match(preview.stderr, /not valid UTF-8/);
+    assert.match(preview.stderr, /would fix 0 findings in 0 files, skipped 1/);
+    assert.deepEqual(await readFile(path.join(root, FILE)), bytes);
+  }
+  const root = await makeTree(t, repo(`\ufeff${text}`));
+  assert.match((await runCli(['scan', root, '--fix-dry-run'], root)).stdout, /PR_TITLE/);
+});
+
 test('a file that is not valid UTF-8 is not written', async (t) => {
   const bytes = Buffer.concat([Buffer.from('# '), Buffer.from([0xe9]), Buffer.from(`\n${HEAD}      - run: echo "${TITLE}"\n`)]);
   const root = await makeTree(t, repo(bytes));

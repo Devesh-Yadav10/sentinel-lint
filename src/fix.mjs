@@ -376,6 +376,7 @@ function planFile(source, findings, maxFileSize) {
   const skipAll = (reason) => ({ edits: [], after: text, fixed: [], skipped: targets.map((target) => describe({ target, reason })) });
 
   if (source.linkTarget !== undefined) return skipAll('the file is a symbolic link');
+  if (source.nonUtf8) return skipAll('the file is not valid UTF-8');
 
   // Editors and other YAML readers do not agree on these.
   if (/\r(?!\n)|[\u0085\u2028\u2029]/.test(text)) return skipAll(REASONS.lineBreaks);
