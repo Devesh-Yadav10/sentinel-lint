@@ -193,6 +193,18 @@ test('the report caps at 50 groups and says how many are left out', () => {
   assert.match(report, /--format json/);
 });
 
+test('the agent and MCP omission counts include every finding in hidden groups', () => {
+  const findings = Array.from({ length: 51 }, (_, i) => makeFinding({ line: i + 1 }));
+  findings.push({ ...findings[0] }, { ...findings[50] }, { ...findings[50] });
+  for (const recheck of [false, {}]) {
+    const report = formatAgent(makeResult({ findings }), { recheck });
+    assert.match(report, /54 findings/);
+    assert.equal(report.match(/details:/g).length, 50);
+    assert.match(report, /\(x2\)/);
+    assert.match(report, /3 more findings not shown/);
+  }
+});
+
 test('hostile text cannot break out of the markdown', () => {
   const hostile = makeFinding({
     file: 'ev`il`\u200b\u202efile.js',

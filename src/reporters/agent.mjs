@@ -185,7 +185,7 @@ export function formatAgent(result, options = {}) {
   }
 
   if (ordered.length > shown.length) {
-    const rest = ordered.length - shown.length;
+    const rest = result.findings.length - shown.reduce((sum, group) => sum + group.count, 0);
     out.push('');
     if (options.recheck === false) {
       out.push(`${rest} more ${plural(rest, 'finding')} not shown; narrow the scan path to see them in detail.`);
