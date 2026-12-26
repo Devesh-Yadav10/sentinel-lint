@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-26
+
 ### Added
 
 - Added `terraform/docdb-unencrypted-cluster`, which reports a DocumentDB cluster that sets `storage_encrypted = false`. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#212](https://github.com/draarivpatel-ui/sentinel-lint/pull/212).
@@ -352,7 +354,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.2...v0.13.0
 [0.12.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.0...v0.12.1
