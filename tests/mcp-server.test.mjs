@@ -101,6 +101,19 @@ test('legacy initialize negotiates a supported version and falls back for unknow
   assert.equal(session.messages[1].result.protocolVersion, '2025-11-25');
 });
 
+test('an invalid initialize does not claim success or reset a working session', async (t) => {
+  const root = await makeTempDir(t);
+  const session = await mcpSession(root, [
+    '{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}',
+    '{"jsonrpc":"2.0","id":3,"method":"tools/list"}',
+    LEGACY_INIT,
+    '{"jsonrpc":"2.0","id":4,"method":"initialize","params":{"protocolVersion":123}}',
+    '{"jsonrpc":"2.0","id":5,"method":"tools/list"}',
+  ]);
+  assert.deepEqual(session.messages.map((reply) => reply.error?.code), [-32602, -32600, undefined, -32602, undefined]);
+  assert.ok(Array.isArray(session.messages[4].result.tools));
+});
+
 test('legacy tools/list before the handshake is refused', async (t) => {
   const root = await makeTempDir(t);
   const session = await mcpSession(root, ['{"jsonrpc":"2.0","id":1,"method":"tools/list"}']);
