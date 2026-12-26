@@ -2573,7 +2573,12 @@ function outputTaint({ tokens, unread }, state, context, depth) {
   let found = null;
   let piped = null;
   const mixed = mergesErrorOutput(tokens);
-  for (const command of commands) {
+  // Keep a file write when a later command could read it back, as in
+  // $(echo "$T" > file; cat file). No path resolution is needed here.
+  const lastReader = commands.findLastIndex(({ classification: { candidates, identityCertain } }) =>
+    !identityCertain || candidates.length !== 1 || !ARGUMENT_COPIES.has(candidates[0].baseName) ||
+    context.functionNames?.has(candidates[0].commandName));
+  for (const [commandIndex, command] of commands.entries()) {
     let fromArguments = null;
     let fromInput = null;
     for (const [index, item] of command.entries()) {
@@ -2596,6 +2601,13 @@ function outputTaint({ tokens, unread }, state, context, depth) {
     if (kind === 'plain' && !mixed) output = { ...any, level: 'weak' };
     else if (kind === 'arguments') output = fromArguments;
     else if (kind === 'input' && fromArguments === null) output = { ...fromInput, derived: fromInput.derived === true || command.classification.candidates[0].baseName !== 'cat' };
+    // Only stdout reaches the substitution or the next stage of a pipe.
+    if (!mixed && (kind === 'arguments' || kind === 'input')) {
+      const target = stdoutFileTarget(command);
+      if (target === null) continue;
+      if (target && target.text !== '/dev/stdout' && fdFileNumber(target.text) === null &&
+          (PLAIN_TARGETS.has(target.text) || (commandIndex >= lastReader && !target.text.includes('\u0000')))) continue;
+    }
     if (command.pipesToNext === true) piped = output;
     else found = strongerUse(found, output);
   }

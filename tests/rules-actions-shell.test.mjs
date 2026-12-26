@@ -746,6 +746,21 @@ test('actions/expression-dataflow reports text that a command copies into arithm
   ]);
 });
 
+test('actions/expression-dataflow only counts output that reaches the substitution', async (t) => {
+  await accepts(t, [
+    'x=$(( $(echo "$T" >&2; echo 1) ))',
+    'x=$(( $(echo "$T" >/dev/null; echo 1) ))',
+    'x=$(( $(echo "$T" > file; echo 1) ))',
+    'x=$(( $(echo "$T" >> "$GITHUB_STEP_SUMMARY"; echo 1) ))',
+    'x=$(echo "$T" > file; echo 1); tar $x',
+  ]);
+  await reports(t, [
+    'x=$(( $(echo "$T" 2>/dev/null) ))',
+    'x=$(( $(echo "$T" >/dev/stdout) ))',
+    'x=$(echo "$T" > file; cat file); tar $x',
+  ]);
+});
+
 test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
   await reports(t, [
     ': "$T"; eval "$_"',
