@@ -815,6 +815,19 @@ test('actions/expression-dataflow recognizes width, precision and length in nume
   ]);
 });
 
+test('actions/expression-dataflow accepts a last declaration word filtered to digits', async (t) => {
+  await accepts(t, [
+    'export N="${T//[!0-9]/}"; tar $_',
+    'export N="${T//[^[:digit:]]/}"; tar $_',
+  ]);
+  await reports(t, [
+    'export N="${T/[!0-9]/}"; tar $_',
+    'export N="${T//[!0-9]/}$T"; tar $_',
+    'export N="$T${T//[!0-9]/}"; tar $_',
+    'export N="${T//[!0-9]/}" M="$T"; tar $_',
+  ]);
+});
+
 test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
   await reports(t, [
     ': "$T"; eval "$_"',

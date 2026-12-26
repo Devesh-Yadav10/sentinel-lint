@@ -4963,7 +4963,11 @@ function analyzeTokens(tokens, state, events, outerContext) {
 
     if (context.readsLastWord && setsLastWord(command, words)) {
       const last = classification.assignmentOnly || words.at(-1).arrayAssignment === true ? null : words.at(-1);
-      const use = last === null ? null : assignmentTaint(last, preCommandState, context).use;
+      // Bash keeps the whole N=value of a declaration. A digit filter on
+      // one expansion says nothing about the other parts of that value.
+      const declaration = ASSIGNMENT_BUILTINS.has(resolved.commandName) && assignmentInfo(last) !== null;
+      const parts = declaration ? last.parts.filter((part) => !part.digits) : last?.parts;
+      const use = last === null ? null : strongestUse(parts, preCommandState, context, 0).found;
       if (use !== null) store('_', { ...copyProvenance('_', last, use, use.level === 'weak'), number: isNumberWord(last, preCommandState), stored: true });
       // Behind || the command may not have run.
       else if (context.taintClearingEnabled !== false && commands[current - 1]?.operatorsBehind.includes('||') !== true) store('_', undefined);
