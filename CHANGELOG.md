@@ -22,6 +22,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `actions/expression-dataflow` no longer counts `echo` output redirected to stderr, `/dev/null`, a file or the step summary as text captured by `$(...)`.
 - `actions/expression-dataflow` treats keys in `declare -A m; m[$(echo "$T")]=1` as strings. Indexed array subscripts still count as arithmetic.
 - `actions/expression-dataflow` follows text copied by `echo` in a simple group or `if` into arithmetic. It also checks command output in numeric `[[ ]]` comparisons and `$[ ... ]`.
+- `actions/expression-dataflow` recognizes `%lf`, `%*f`, `%.*f` and `%ld` as numeric `printf` conversions.
 
 ## [0.13.0] - 2026-12-25
 

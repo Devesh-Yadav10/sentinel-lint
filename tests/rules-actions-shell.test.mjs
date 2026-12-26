@@ -800,6 +800,21 @@ test('actions/expression-dataflow follows grouped output and substitutions in Ba
   ]);
 });
 
+test('actions/expression-dataflow recognizes width, precision and length in numeric printf conversions', async (t) => {
+  await accepts(t, [
+    'x=$(( $(printf %lf "$T") ))',
+    'x=$(( $(printf %*f 4 "$T") ))',
+    'x=$(( $(printf %.*f 2 "$T") ))',
+    'x=$(( $(printf %ld "$T") ))',
+    'x=$(printf %ld "$T"); tar $x',
+  ]);
+  await reports(t, [
+    'x=$(( $(printf %*s 4 "$T") ))',
+    'x=$(( $(printf %.*s 2 "$T") ))',
+    'x=$(( $(printf "%ld %s" 1 "$T") ))',
+  ]);
+});
+
 test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
   await reports(t, [
     ': "$T"; eval "$_"',
