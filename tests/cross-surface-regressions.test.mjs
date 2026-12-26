@@ -3349,6 +3349,78 @@ test('script files carry tainted output from arguments and inherited stdout', ()
   ]) assert.deepEqual(events(script), [], script);
 });
 
+test('a certain truncating redirection replaces previously tracked file contents', async (t) => {
+  for (const overwrite of [
+    ': > fixture.sh',
+    '> fixture.sh',
+    "{ echo 'echo fixed'; } > fixture.sh",
+    ': 2> fixture.sh',
+    'exec > fixture.sh',
+    'set -o noclobber\n: >| fixture.sh',
+    'set -C\n{ echo fixed; } >| fixture.sh',
+    ": > fixture.sh\necho 'echo fixed' >> fixture.sh",
+    ": > fixture.sh\ncat >> fixture.sh <<'EOF'\necho fixed\nEOF",
+    "cat > fixture.sh <<'EOF'\necho fixed\nEOF",
+    'cd other\necho fixed > fixture.sh',
+    'source ./env\necho fixed > fixture.sh',
+  ]) {
+    await t.test(overwrite, () => {
+      assert.deepEqual(events('echo "$TAINTED" > fixture.sh\n' + overwrite + '\nbash fixture.sh'), []);
+    });
+  }
+});
+
+test('a possible truncation or a new tainted write keeps the file finding', () => {
+  for (const overwrite of [
+    ': >> fixture.sh',
+    'if false; then : > fixture.sh; fi',
+    'true || : > fixture.sh',
+    'false && : > fixture.sh',
+    'for x in "$@"; do : > fixture.sh; done',
+    ': > fixture.sh &',
+    'echo "$TAINTED" > fixture.sh &\n: > fixture.sh',
+    'cat <(echo "$TAINTED" > fixture.sh)\n: > fixture.sh',
+    'echo fixed > >(echo "$TAINTED" > fixture.sh)\n: > fixture.sh',
+    'chmod a-w fixture.sh\n: > fixture.sh',
+    ': > "$DIR"/fixture.sh',
+    ': > {fixture,other}.sh',
+    ': > *.sh',
+    'set -o noclobber\n: > fixture.sh',
+    'set -C\n: > fixture.sh',
+    'if test -n "$FLAG"; then set -Ce; fi\n: > fixture.sh',
+    'shopt -so noclobber\n: > fixture.sh',
+    'set -C\necho fixed > fixture.sh',
+    'value=$(<fixture.sh)\n: > fixture.sh\necho "$value" > fixture.sh',
+    'value=$(<fixture.sh)\n: > fixture.sh\necho "$value" | tee fixture.sh',
+    'mapfile -t lines < fixture.sh\n: > fixture.sh\nprintf "%s\\n" "${lines[@]}" > fixture.sh',
+    'sed s/a/b/ fixture.sh > saved.sh\n: > fixture.sh\nmv saved.sh fixture.sh',
+    'command set -o noclobber\n{ echo fixed; } > fixture.sh',
+    'value=$(cat fixture.sh)\necho "$value" > fixture.sh',
+    'echo "$(cat fixture.sh)" > fixture.sh',
+    '{ echo "$TAINTED"; } > fixture.sh',
+    ': > fixture.sh\necho "$TAINTED" >> fixture.sh',
+    'tidy() { : > fixture.sh; }',
+    'tidy() { echo fixed; } > fixture.sh',
+    '( : > fixture.sh ) &',
+    'false && ( echo fixed ) > fixture.sh',
+    'case "$CHOICE" in yes) : > fixture.sh;; esac',
+    '{ echo fixed; } >> fixture.sh',
+    'false && { echo fixed; } > fixture.sh',
+    '{ echo fixed; } > fixture.sh &',
+    '{ : > fixture.sh; } &',
+    ': <> fixture.sh',
+    '{ cat fixture.sh; } > fixture.sh',
+    '{ echo "$(cat fixture.sh)"; } > fixture.sh',
+    '{ if test -n "$FLAG"; then exit; fi; } > fixture.sh',
+    'cd other; : > fixture.sh; cd ..',
+    ': > other/fixture.sh',
+    'bash fixture.sh\n: > fixture.sh',
+  ]) {
+    const script = 'echo "$TAINTED" > fixture.sh\n' + overwrite + '\nbash fixture.sh';
+    assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), overwrite);
+  }
+});
+
 test('an uncertain argument overwrite keeps previously tracked file contents', () => {
   for (const overwrite of [
     'echo "$(sed s/x/y/ fixture.sh)" > fixture.sh',

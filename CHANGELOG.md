@@ -11,6 +11,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- `actions/expression-dataflow` stops tracking old script text after a certain truncation, such as `: > file`, `> file` or `{ echo fixed; } > file`. It keeps the finding when the old text can remain or be copied back. Fixes [#207](https://github.com/draarivpatel-ui/sentinel-lint/issues/207).
+
 - `terraform/open-security-group-ingress` reads ingress rules that are written as a list, `ingress = [{ ... }]`, and reports each open object. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#214](https://github.com/draarivpatel-ui/sentinel-lint/pull/214).
 - `actions/expression-dataflow` now reports `tar "${files[@]}"` when Bash has already split an untrusted value in `files=($CHANGED_FILES)`. Quoting the array at that point does not put the words back together.
 - `actions/expression-dataflow` follows text written to a script through a shell-allocated file descriptor when the same command opens and uses it. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#211](https://github.com/draarivpatel-ui/sentinel-lint/pull/211).

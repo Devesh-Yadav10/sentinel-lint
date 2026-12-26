@@ -2056,6 +2056,7 @@ function splitSimpleCommands(tokens, bashArrays = false) {
       current.inLoop = loops > 0 || classification.frameOps.some((operation) => LOOPS.has(operation.kind));
       current.pipedFrom = pipeline ? { start: pipelineStart, end: lastPipe } : null;
       current.readsFrom = options.readsFrom ?? -1;
+      current.startsProcessSubstitution = options.processSubstitution === true;
       current.frame = frames[frames.length - 1] ?? null;
       current.closedSubshell = words.length === 0 ? closedSubshell : null;
       // Its changes to names are lost: a part of a pipeline, or behind it an &.
@@ -2069,7 +2070,7 @@ function splitSimpleCommands(tokens, bashArrays = false) {
       for (const operation of classification.frameOps) {
         if (operation.op === 'open') {
           if (operation.kind === 'group') {
-            const frame = { type: 'G', inherited: uncertainContext || opensControl, clears: new Set(), apply: false, parentGroup: innermostGroup(), pipelineStart: start, ownShell: pipeline };
+            const frame = { type: 'G', inherited: uncertainContext || opensControl, clears: new Set(), apply: false, openedAt: commands.length - 1, parentGroup: innermostGroup(), pipelineStart: start, ownShell: pipeline };
             pushFrame(frame);
             openedGroups.push(frame);
           } else {
@@ -2155,7 +2156,10 @@ function splitSimpleCommands(tokens, bashArrays = false) {
     const before = tokens[index - 1];
     const joined = before?.type === 'operator' && before.end === token.start ? before.operator : null;
     if (token.operator === '(') {
-      finish({ readsFrom: joined === '<' && pendingRedirection === '<' ? index : -1 });
+      finish({
+        readsFrom: joined === '<' && pendingRedirection === '<' ? index : -1,
+        processSubstitution: joined === '<' || joined === '>',
+      });
       pushFrame({ type: 'S', pipelineStart, ownShell: true });
       endPipeline(index);
       continue;
@@ -3997,7 +4001,7 @@ function stdoutFileTarget(command) {
       const operatorIndex = index - (isHereStringTarget(command, index, item) ? 2 : 1);
       const fd = redirectionFdBefore(command, operatorIndex, output ? 1 : 0);
       const text = output ? fileKey(item.word) : '';
-      (descriptors ??= new Map()).set(fd, text === '' ? null : { text, append: item.operator === '>>' });
+      (descriptors ??= new Map()).set(fd, text === '' ? null : { text, append: item.operator === '>>', force: item.operator === '>|' });
     }
   }
   return descriptors?.get(1);
@@ -4026,8 +4030,82 @@ function isFixedWord(word) {
   return text !== null && (word.canExpand === false || !/[$`*?\[~]/.test(text));
 }
 
+/** One unambiguous open of a fixed file. Other redirections may fail first. */
+function truncatingRedirection(command, noclobber, directoryMayChange) {
+  const redirections = command.filter((item) => item.type.startsWith('redirection-'));
+  const operator = redirections.at(-2);
+  const target = redirections.at(-1);
+  if (target?.type !== 'redirection-target' || operator?.type !== 'redirection-operator' ||
+      (target.operator !== '>|' && (target.operator !== '>' || noclobber))) return null;
+  if (redirections.length !== 2 &&
+      !(redirections.length === 3 && /^\d$/.test(unquotedStaticWordText(redirections[0].word) ?? ''))) return null;
+  const text = staticWordText(target.word);
+  // Do not resolve globs, brace expansions, aliases of descriptors or path names.
+  if (text === null || !/^[A-Za-z0-9_./-]+$/.test(text) || /^\/(?:dev|proc)\//.test(text)) return null;
+  if (directoryMayChange && !text.startsWith('/')) return null;
+  return text;
+}
+
+/** A brace group can replace a file when its entire body prints only fixed text. */
+function groupWritesFixedText(commands, closeIndex, frame, context) {
+  for (let index = frame.openedAt; index < closeIndex; index += 1) {
+    const command = commands[index];
+    if (command.frame !== frame || command.executionCertain !== true || command.ownShell ||
+        command.some((item) => item.type !== 'word')) return false;
+    const words = command.map((item) => item.word);
+    if (index === frame.openedAt && unquotedStaticWordText(words.shift()) !== '{') return false;
+    if (words.length === 0 && index === frame.openedAt) continue;
+    const name = staticWordText(words.shift());
+    if (context.functionNames.has(name) || !words.every(isFixedWord)) return false;
+    if (name === ':' || name === 'echo') continue;
+    if (name !== 'printf' || staticWordText(words[0])?.startsWith('-v')) return false;
+  }
+  return true;
+}
+
+/** True when echo, printf or a cat with a fixed heredoc prints text that no earlier command can have changed. */
+function printsFixedText(command, words, context) {
+  const { classification } = command;
+  if (classification.identityCertain !== true || classification.candidates.length !== 1) return false;
+  const [{ commandName, effectiveIndex }] = classification.candidates;
+  if (context.functionNames.has(commandName)) return false;
+  if (commandName === ':' || commandName === 'echo' || commandName === 'printf') return words.slice(effectiveIndex + 1).every(isFixedWord);
+  if (commandName !== 'cat' || !catCopiesStdin(words, effectiveIndex)) return false;
+  const inputs = command.filter((item) => item.type === 'redirection-operator' && item.token.operator.startsWith('<'));
+  return inputs.length === 1 && context.heredocsByOperator.get(inputs[0].token.start)?.parts.length === 0;
+}
+
+/**
+ * An emptied file can get its old text back from a variable or another file
+ * that is not tracked. So its finding returns with a write that is not fixed.
+ */
+function restoreEmptiedFiles(command, words, stdoutTargets, state, context) {
+  if (context.emptiedFiles.size === 0 || printsFixedText(command, words, context)) return;
+  const texts = stdoutTargets.map(({ text }) => text);
+  for (const { baseName, effectiveIndex } of command.classification.candidates) {
+    if (baseName === 'tee') texts.push(...teeTargets(words, effectiveIndex).map(({ text }) => text));
+    if (/^(?:cp|mv|ln|install)$/.test(baseName)) texts.push(fileKey(words.at(-1)));
+  }
+  for (const text of texts) {
+    const use = context.emptiedFiles.get(text);
+    if (use !== undefined) state.setFile(text, strongerUse(state.getFile(text) ?? null, use));
+  }
+}
+
+/** A set command that may turn on noclobber. */
+function maySetNoclobber(words, commandIndex) {
+  for (let index = commandIndex + 1; index < words.length; index += 1) {
+    const word = words[index];
+    const text = staticWordText(word);
+    if (text === '--') return false;
+    if (!isFixedWord(word) || /^-[A-Za-z]*C/.test(text) ||
+        (/^-[A-Za-z]*o$/.test(text) && staticWordText(words[index + 1]) === 'noclobber')) return true;
+  }
+  return false;
+}
+
 /** Remember what a command such as `cat input > file` or `tee file` put into a file. */
-function noteFileWrite(command, words, inputUse, stdoutTargets, preCommandState, state, context) {
+function noteFileWrite(command, words, inputUse, stdoutTargets, noclobber, preCommandState, state, context) {
   const { candidates, identityCertain } = command.classification;
   const copy = candidates.find(({ baseName }) => /^(?:cp|mv|ln|install)$/.test(baseName));
   if (copy !== undefined) {
@@ -4054,8 +4132,8 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, preCommandState,
     outputUse = format === 'plain' ? null : strongestUse(args.flatMap((word) => word.parts), preCommandState, context, 0).found;
     if (outputUse !== null && format === 'quoted') outputUse = { ...outputUse, shellQuoted: true };
   }
-  for (const { text, append } of targets) {
-    const replaces = (copies || printsArguments) && identityCertain === true && command.executionCertain === true && !append;
+  for (const { text, append, force } of targets) {
+    const replaces = (copies || printsArguments) && identityCertain === true && command.executionCertain === true && !append && (force || !noclobber);
     if (outputUse === null || outputUse === undefined) {
       if (replaces && (copies || fixedOutput)) state.deleteFile(text);
       continue;
@@ -4418,6 +4496,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
     return fixed.get(name);
   };
   const context = { ...outerContext, isSet, fixedValue, functions, functionsRunInput: outerContext.functionsRunInput === true || functionsRunInput(commands), hidesNames: outerContext.hidesNames === true || hidesNames(commands) };
+  // What was in the files that a truncation emptied.
+  context.emptiedFiles = outerContext.emptiedFiles ?? new Map();
   // What a subshell changed with a builtin, to be put back behind it.
   const subshells = [];
   // Descriptors that the command around this code already opened, and later the
@@ -4425,6 +4505,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
   const persistentFdInputs = new Map(outerContext.fdInputs ?? []);
   // A bare exec can redirect the output of later commands into the same file.
   const persistentOutputFiles = new Set();
+  // These can change on a path the analysis cannot prove was taken.
+  let noclobber = false;
+  let directoryMayChange = false;
+  let fileStateUncertain = false;
 
   for (const [commandIndex, command] of commands.entries()) {
     if (!chargeAnalysisWork(context, Math.max(1, command.length))) return;
@@ -4578,12 +4662,26 @@ function analyzeTokens(tokens, state, events, outerContext) {
     }
     mergeInputUses(fdInputs, directInputUses);
     const bareExec = bareExecCommand(words, classification);
+    for (const { commandName, baseName, effectiveIndex } of candidates) {
+      if (commandName === 'set' && maySetNoclobber(words, effectiveIndex)) noclobber = true;
+      if (commandName === 'shopt' && words.slice(effectiveIndex + 1).some((word) => !isFixedWord(word) || staticWordText(word) === 'noclobber')) noclobber = true;
+      if (commandName === 'cd' || commandName === 'pushd' || commandName === 'popd') directoryMayChange = true;
+      // A later open can fail after a permission change. Shell code can
+      // also change the directory, options or meaning of a later command.
+      if (commandName === null || functions.has(commandName) ||
+          /^(?:eval|source|\.|trap|alias|enable)$/.test(commandName) ||
+          /^(?:chmod|chown|chgrp|chattr|setfacl)$/.test(baseName)) fileStateUncertain = true;
+    }
+    if (command.operatorsBehind.includes('&') || command.startsProcessSubstitution) fileStateUncertain = true;
+    const canTruncate = !fileStateUncertain && context.depth === 0 && canClearTaint &&
+      !command.ownShell && command.closedSubshell === null && frames.every((frame) => frame.ownShell !== true);
+    const truncatedFile = canTruncate ? truncatingRedirection(command, noclobber, directoryMayChange) : null;
     if (bareExec) {
       if (stdoutFile !== undefined && !command.ownShell && !command.inFunctionBody && frames.every((frame) => frame.ownShell !== true)) {
         if (command.executionCertain === true) inheritedOutputFiles.clear();
         if (stdoutFile !== null) {
           inheritedOutputFiles.add(stdoutFile.text);
-          if (command.executionCertain === true && !stdoutFile.append) state.deleteFile(stdoutFile.text);
+          if (command.executionCertain === true && !stdoutFile.append && (stdoutFile.force || !noclobber)) state.deleteFile(stdoutFile.text);
         }
       }
       for (const [fd, use] of directInputUses) {
@@ -4605,7 +4703,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const stdinInputUse = inputAtFd(stdinFd, stdinFdUnknown);
     context.fdInputs = fdInputs;
     context.stdinInputUse = stdinInputUse;
-    noteFileWrite(command, words, stdinInputUse, stdoutTargets, preCommandState, state, context);
+    if (words.length > 0 && !bareExec) restoreEmptiedFiles(command, words, stdoutTargets, state, context);
+    noteFileWrite(command, words, stdinInputUse, stdoutTargets, noclobber, preCommandState, state, context);
 
     for (const candidate of candidates) {
       const source = shellInputSource(words, candidate);
@@ -4980,6 +5079,23 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (use !== null) store('_', { ...copyProvenance('_', last, use, use.level === 'weak'), number: isNumberWord(last, preCommandState), stored: true });
       // Behind || the command may not have run.
       else if (context.taintClearingEnabled !== false && commands[current - 1]?.operatorsBehind.includes('||') !== true) store('_', undefined);
+    }
+
+    if (truncatedFile !== null) {
+      const name = staticWordText(words[classification.prefixEnd]);
+      // These redirections write no text themselves. For a group, also
+      // check its body before dropping the old contents.
+      const empty = classification.frameOps.length === 0 &&
+        (words.length === 0 || (name === ':' && words.length === classification.prefixEnd + 1 &&
+          !context.functionNames.has(name)) || (bareExec && !context.functionNames.has('exec') && stdoutFile?.text === truncatedFile));
+      const fixedGroup = words.length === 1 && unquotedStaticWordText(words[0]) === '}' &&
+        command.frame?.type === 'G' && command.frame.closedAt === current + 1 &&
+        groupWritesFixedText(commands, current, command.frame, context);
+      if (empty || fixedGroup) {
+        const old = state.getFile(truncatedFile);
+        if (old !== undefined) context.emptiedFiles.set(truncatedFile, strongerUse(context.emptiedFiles.get(truncatedFile) ?? null, old));
+        state.deleteFile(truncatedFile);
+      }
     }
 
     applyGroupBuffers(command, state);
