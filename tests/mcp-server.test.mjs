@@ -437,6 +437,30 @@ test('preview_fix returns the same diff as the CLI and writes nothing', async (t
   assert.equal(after, before);
 });
 
+test('preview_fix distinguishes a directly requested file link from its target', async (t) => {
+  const file = '.github/workflows/ci.yml';
+  const workflow = CLEAN_TREE[file].replace('hello from ci', '${{ github.event.pull_request.title }}');
+  const root = await makeTree(t, { [file]: workflow });
+  try {
+    await symlink(path.join(root, file), path.join(root, 'alias.yml'), 'file');
+  } catch (error) {
+    if (error.code === 'EPERM') return t.skip('cannot create symlinks here');
+    throw error;
+  }
+  const session = await mcpSession(root, [
+    modernCall(1, 'preview_fix', { path: 'alias.yml' }),
+    modernCall(2, 'preview_fix', { path: file }),
+    modernCall(3, 'scan', { path: 'alias.yml' }),
+  ]);
+  assert.equal(session.messages[0].result.isError, true);
+  const [alias, target, scan] = session.messages.map((reply) => reply.result.content[0].text);
+  assert.match(alias, /symbolic link/);
+  assert.doesNotMatch(alias, /PR_TITLE/);
+  assert.match(target, /PR_TITLE/);
+  assert.match(scan, /actions\/script-injection/);
+  assert.equal(await readFile(path.join(root, file), 'utf8'), workflow);
+});
+
 test('changedOnly names the commit, and since keeps committed work in the report', async (t) => {
   const { root, git } = await makeGitRepo(t, { 'src/app.js': 'eval(input);\n' });
   await writeFile(path.join(root, 'src', 'other.js'), 'eval(more);\n');
