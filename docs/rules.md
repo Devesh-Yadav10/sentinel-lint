@@ -2156,7 +2156,8 @@ resource "aws_redshift_cluster" "example" {
 ```
 
 Set `encrypted = true`. An existing cluster can be changed too: Redshift moves the
-data to a new encrypted cluster, and the old one is read-only until that is done.
+data to a new encrypted cluster, and the old one can be read-only until that is
+done. If snapshots are copied to another Region, turn that off before the change.
 The string `"false"` counts too, because Terraform reads it as `false`.
 Comments, strings and heredoc text are skipped. Only direct attributes of the
 resource are checked, and variables are not resolved. Findings are capped at 100

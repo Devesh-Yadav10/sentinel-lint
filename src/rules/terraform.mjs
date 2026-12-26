@@ -589,7 +589,7 @@ const unencryptedRedshiftCluster = defineRule({
   rationale:
     'A Redshift cluster with encryption explicitly disabled stores warehouse data and snapshots unencrypted at rest, which can expose sensitive data if the underlying storage is accessed without authorization.',
   fix:
-    'Set encrypted = true. An existing cluster can be changed in place: Redshift moves its data to a new encrypted cluster, and the cluster is read-only until that is done.',
+    'Set encrypted = true. An existing cluster can be changed in place: Redshift moves its data to a new encrypted cluster, and the cluster can be read-only until that is done. Turn off copying snapshots to another Region first.',
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
