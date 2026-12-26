@@ -11,6 +11,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- `actions/expression-dataflow` follows untrusted text into a script file in four more ways: an unquoted here-document (`cat > f.sh <<EOF`), a descriptor opened by an earlier `exec` or by a block (`exec 3> f.sh`, then `echo "$T" >&3`), a file read with `$(<file)` or `$(cat < file)`, and `echo` or `printf` in a script that defines a function with that name. An unquoted here-document is now also checked as the input of a program that runs it, as in `python3 - <<EOF`. Found and fixed by [@thecodeworm](https://github.com/thecodeworm).
 - `terraform/open-security-group-ingress` reads ingress rules that are written as a list, `ingress = [{ ... }]`, and reports each open object. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#214](https://github.com/draarivpatel-ui/sentinel-lint/pull/214).
 - `actions/expression-dataflow` now reports `tar "${files[@]}"` when Bash has already split an untrusted value in `files=($CHANGED_FILES)`. Quoting the array at that point does not put the words back together.
 - `actions/expression-dataflow` follows text written to a script through a shell-allocated file descriptor when the same command opens and uses it. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#211](https://github.com/draarivpatel-ui/sentinel-lint/pull/211).
