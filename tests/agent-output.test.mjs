@@ -510,6 +510,22 @@ test('line endings that git converts are not a change', async (t) => {
   assert.deepEqual([...(await changedFiles(root))], ['src/app.js']);
 });
 
+test('--changed ignores a conversion from committed CRLF to LF', async (t) => {
+  const root = await makeRepo(t, {
+    '.gitattributes': 'src/app.js -text\n',
+    'src/app.js': '// caf\u00e9\r\neval(input);\r\n',
+  });
+  const file = path.join(root, 'src', 'app.js');
+  await writeFile(file, '// caf\u00e9\neval(input);\n');
+  const report = await runCli(['scan', root, '--changed', '--json'], root);
+  assert.equal(report.code, EXIT_CODES.ok);
+  assert.deepEqual(JSON.parse(report.stdout).findings, []);
+  await writeFile(file, '// caf\u00e9\neval(input);');
+  assert.deepEqual([...(await changedFiles(root))], ['src/app.js']);
+  await writeFile(file, '// caf\u00e9\neval(other);\n');
+  assert.deepEqual([...(await changedFiles(root))], ['src/app.js']);
+});
+
 test('a repository cannot make git hide a changed file', async (t) => {
   const hide = {
     'a flag in the index': (root) => git(root, ['update-index', '--assume-unchanged', 'src/app.js']),
