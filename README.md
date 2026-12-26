@@ -98,7 +98,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 15 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
+| Source hygiene | 16 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
 | Terraform | 9 | S3 buckets with a public ACL or with public ACL blocking turned off, EBS volumes, RDS databases, DocumentDB and Redshift clusters with encryption turned off, public RDS databases and Redshift clusters, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
@@ -176,6 +176,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`repo/python-flask-debug-true`](docs/rules.md#repopython-flask-debug-true) | warning | Flask app started with `debug=True` |
 | [`repo/python-hashlib-weak-hash`](docs/rules.md#repopython-hashlib-weak-hash) | warning | Python `hashlib` call with MD5 or SHA-1 |
 | [`repo/python-ssl-unverified-context`](docs/rules.md#repopython-ssl-unverified-context) | error | Python `ssl._create_unverified_context` disables certificate verification |
+| [`repo/python-verify-false`](docs/rules.md#repopython-verify-false) | error | Python `requests` or `httpx` call with `verify=False` |
 | [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script) | error | Install lifecycle script runs risky command |
 | [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency) | warning | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand |
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |
