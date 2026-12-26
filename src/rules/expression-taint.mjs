@@ -2587,6 +2587,12 @@ function printsFixedWords(tokens, context) {
   return true;
 }
 
+/** Whether the parts of a word hold a command substitution, also inside arithmetic. */
+function runsCommand(parts) {
+  return parts.some((part) => part.kind === 'substitution' &&
+    (part.arithmetic !== true || part.tokens.some((token) => runsCommand(token.parts ?? []))));
+}
+
 /**
  * How attacker text reaches the output of one command substitution. It counts
  * as the attacker's own text unless the whole substitution was understood and
@@ -2621,7 +2627,7 @@ function outputTaint({ tokens, unread }, state, context, depth, arithmetic = fal
     const { candidates, identityCertain } = command.classification;
     return !identityCertain || candidates.length !== 1 || !ARGUMENT_COPIES.has(candidates[0].baseName) ||
       context.functionNames?.has(candidates[0].commandName) ||
-      command.some(({ word }) => word?.parts.some((part) => part.kind === 'substitution' && part.arithmetic !== true));
+      command.some(({ word }) => word !== undefined && runsCommand(word.parts));
   });
   for (const [commandIndex, command] of commands.entries()) {
     let fromArguments = null;
