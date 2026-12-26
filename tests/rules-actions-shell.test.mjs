@@ -758,6 +758,8 @@ test('actions/expression-dataflow only counts output that reaches the substituti
     'x=$(( $(echo "$T" 2>/dev/null) ))',
     'x=$(( $(echo "$T" >/dev/stdout) ))',
     'x=$(echo "$T" > file; cat file); tar $x',
+    'x=$(echo "$T" > file; echo "$(cat file)"); tar $x',
+    'x=$(echo "$T" > file; printf "%s\\n" "$(< file)"); (( x > 1 ))',
   ]);
 });
 

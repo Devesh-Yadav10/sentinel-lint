@@ -2616,10 +2616,13 @@ function outputTaint({ tokens, unread }, state, context, depth, arithmetic = fal
   let piped = null;
   const mixed = mergesErrorOutput(tokens);
   // Keep a file write when a later command could read it back, as in
-  // $(echo "$T" > file; cat file). No path resolution is needed here.
-  const lastReader = commands.findLastIndex(({ classification: { candidates, identityCertain } }) =>
-    !identityCertain || candidates.length !== 1 || !ARGUMENT_COPIES.has(candidates[0].baseName) ||
-    context.functionNames?.has(candidates[0].commandName));
+  // $(echo "$T" > file; cat file) or echo "$(cat file)". No path resolution is needed here.
+  const lastReader = commands.findLastIndex((command) => {
+    const { candidates, identityCertain } = command.classification;
+    return !identityCertain || candidates.length !== 1 || !ARGUMENT_COPIES.has(candidates[0].baseName) ||
+      context.functionNames?.has(candidates[0].commandName) ||
+      command.some(({ word }) => word?.parts.some((part) => part.kind === 'substitution' && part.arithmetic !== true));
+  });
   for (const [commandIndex, command] of commands.entries()) {
     let fromArguments = null;
     let fromInput = null;
