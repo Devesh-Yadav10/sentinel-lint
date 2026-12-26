@@ -775,6 +775,31 @@ test('actions/expression-dataflow distinguishes associative keys from arithmetic
   ]);
 });
 
+test('actions/expression-dataflow follows grouped output and substitutions in Bash arithmetic', async (t) => {
+  await reports(t, [
+    'x=$(( $( (echo "$T") ) ))',
+    'x=$(( $({ echo "$T"; }) ))',
+    'x=$(( $(if true; then echo "$T"; fi) ))',
+    '[[ $(echo "$T") -gt 0 ]]',
+    '[[ 5 -eq "$(echo "$T")" ]]',
+    'x=$[ $(echo "$T") + 1 ]',
+    'echo "$[ T + 1 ]"',
+  ]);
+  await accepts(t, [
+    'x=$(( $( (echo "$T") | wc -c) ))',
+    'x=$(( $({ echo "$T" >/dev/null; echo 1; }) ))',
+    'x=$(( $( (echo "$T") >/dev/null; echo 1) ))',
+    'x=$(( $( { echo "$T"; } >/dev/null; echo 1) ))',
+    'x=$(( $( if true; then echo "$T"; fi >/dev/null; echo 1) ))',
+    'echo "$[ $(echo "$T" | wc -c) ]"',
+    'x=$(( $(if [[ -n "$T" ]]; then echo 1; fi) ))',
+    '[[ $(echo "$T") == "2+3" ]]',
+    '[[ $(echo "$T" | wc -c) -gt 0 ]]',
+    'x=$[ $(echo 1) + 1 ]',
+    'echo \'$[ $(echo "$T") + 1 ]\'',
+  ]);
+});
+
 test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
   await reports(t, [
     ': "$T"; eval "$_"',
