@@ -761,6 +761,20 @@ test('actions/expression-dataflow only counts output that reaches the substituti
   ]);
 });
 
+test('actions/expression-dataflow distinguishes associative keys from arithmetic indexes', async (t) => {
+  await accepts(t, [
+    'declare -A m; m[$(echo "$T")]=1',
+    'declare -A m; m[$T]=1; m[$(echo "$T")]=2',
+    'declare -A m=(); m[$(echo "$T")]=1',
+  ]);
+  await reports(t, [
+    'declare -a m; m[$(echo "$T")]=1',
+    'declare -A m; m[$(echo $T)]=1',
+    'declare -A m; unset m; m[$(echo "$T")]=1',
+    'if false; then declare -A m; fi; m[$(echo "$T")]=1',
+  ]);
+});
+
 test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
   await reports(t, [
     ': "$T"; eval "$_"',

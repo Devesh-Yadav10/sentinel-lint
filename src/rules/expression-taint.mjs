@@ -4346,6 +4346,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
   // Positional parameters inside one function body. They never become the
   // arguments of the script outside it, so each body has its own small map.
   const functionPositionals = new Map();
+  const associativeKeys = new Set();
   let current = 0;
   const isSet = (name, whenEmpty) => {
     const written = writes.names.get(name);
@@ -4640,7 +4641,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
         assignmentOnlyCommand || builtinAssignment || (firstCandidateIndex !== -1 && wordIndex < firstCandidateIndex)
       );
 
-      if (assignmentContext && assignment.subscript !== null) {
+      // The loop above already checked commands inside an associative key.
+      // Only an indexed array evaluates the resulting text as arithmetic.
+      if (assignmentContext && assignment.subscript !== null && !associativeKeys.has(assignment.name)) {
         analyzeAssignmentArraySubscript(
           word,
           assignment,
@@ -4772,18 +4775,31 @@ function analyzeTokens(tokens, state, events, outerContext) {
     }
 
     if (LOCAL_DECLARATIONS.has(resolved.commandName)) {
+      // Only trust a definite first declaration. Bash cannot convert an
+      // existing indexed array to an associative array.
+      let associative = context.bashArrays && canClearTaint && resolved.commandName !== 'local' &&
+        !context.functionNames.has(resolved.commandName) && staticWordText(words[resolved.effectiveIndex + 1]) === '-A';
       for (const word of words.slice(resolved.effectiveIndex + 1)) {
         const text = staticWordText(word);
         if (text === '--') break;
-        if (text !== null && text.startsWith('-')) continue;
+        if (text !== null && text.startsWith('-')) {
+          if (text !== '-A') associative = false;
+          continue;
+        }
         const assignment = assignmentInfo(word);
         const name = assignment?.name ?? (text !== null && /^[A-Za-z_]\w*$/.test(text) ? text : null);
-        if (name !== null) weakenArrayModel(state, name);
+        if (name === null) continue;
+        weakenArrayModel(state, name);
+        if (associative && writes.names.get(name)?.places[0] === current) associativeKeys.add(name);
+        else associativeKeys.delete(name);
       }
     }
     // eval and source run shell text whose assignments this scan does not
     // model. After one, no exact array shape can be trusted any longer.
-    if (candidates.some((candidate) => candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')) weakenAllArrayModels(state);
+    if (candidates.some((candidate) => candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')) {
+      associativeKeys.clear();
+      weakenAllArrayModels(state);
+    }
 
     const arithmetic = resolved.commandName === 'let' ? words.slice(resolved.effectiveIndex + 1) : words.filter((word) => word.arithmetic === true);
     analyzeArithmetic(arithmetic, preCommandState, events, context);
@@ -4791,6 +4807,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     if (resolved.commandName === 'unset') {
       for (const name of unsetVariableNames(words, resolved.effectiveIndex)) {
         if (canClearTaint) clearName(name);
+        associativeKeys.delete(name);
         if (replacesArray && state.getArray(name)?.split) {
           splitScopes.write(current, name);
           weakenArrayModel(state, name, true);

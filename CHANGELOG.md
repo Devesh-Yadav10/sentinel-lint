@@ -20,6 +20,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `actions/expression-dataflow` reads the body of a Bash function whose name has a `-`, `:`, `.` or the like, such as `my-func() { ... }`. Before, an assignment inside it could hide a finding below it.
 - `actions/expression-dataflow` takes `function` for a keyword only where a command starts. The lines behind `echo function main {` are no longer read as the body of a function, which was a false alarm.
 - `actions/expression-dataflow` no longer counts `echo` output redirected to stderr, `/dev/null`, a file or the step summary as text captured by `$(...)`.
+- `actions/expression-dataflow` treats keys in `declare -A m; m[$(echo "$T")]=1` as strings. Indexed array subscripts still count as arithmetic.
 
 ## [0.13.0] - 2026-12-25
 
