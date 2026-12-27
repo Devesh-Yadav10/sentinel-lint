@@ -156,26 +156,6 @@ function readRun(yaml, entry) {
   };
 }
 
-const ENV_WRITE_RE = /GITHUB_ENV|github\s*(?:\.|\[\s*')\s*env\b|exportVariable/i;
-
-/** Answer a question about a node once. Aliases can use the same node thousands of times. */
-function onceForNode(node, key, ask) {
-  const value = resolveNode(node);
-  if (value === null) return false;
-  value[key] ??= ask(value);
-  return value[key];
-}
-
-const namesEnvFile = (node) => onceForNode(node, 'namesEnvFile', (value) => value.kind === 'scalar' && ENV_WRITE_RE.test(value.value));
-const scriptWritesEnv = (node) => onceForNode(node, 'scriptWritesEnv', (value) => mapEntries(value, 'script').some((entry) => namesEnvFile(entry.value)));
-const stepWritesEnv = (node) => onceForNode(node, 'stepWritesEnv', (value) =>
-  mapEntries(value, 'run').some((entry) => namesEnvFile(entry.value)) || mapEntries(value, 'with').some((entry) => scriptWritesEnv(entry.value)));
-
-/** True when a script of this job names the file that sets variables for its later steps. */
-function hasEnvWrites(job) {
-  return mapEntries(job, 'steps').some((steps) => onceForNode(steps.value, 'stepsWriteEnv', (value) => (value.items ?? []).some(stepWritesEnv)));
-}
-
 function hasDuplicates(values) {
   return new Set(values.map((value) => value.name)).size < values.length;
 }
@@ -408,6 +388,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     executableMaps.add(body);
     chargeNamedValues(body, 'env');
     chargeNamedValues(body, 'with');
+    chargeNamedValues(body, 'secrets');
     chargeScalars(body, 'uses');
     chargeScalars(body, 'permissions');
     chargeDefaults(body);
@@ -548,6 +529,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   const jobs = [];
   const calls = [];
   const inputDefaults = [];
+  const names = [];
   const permissions = [];
   const triggers = [];
   const control = {
@@ -561,13 +543,16 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     for (const entry of entries) {
       const list = resolveNode(entry.value);
       if (list === null || list.kind !== 'seq') continue;
+      let scope = context.scope;
       for (const item of list.items) {
         chargeStep(item);
         if (overBudget()) return;
         stepBudget -= 1;
-        const step = readStep(yaml, item, context);
+        const step = readStep(yaml, item, { ...context, scope });
         if (step === null) continue;
         steps.push(step);
+        // Any step, action or program can set variables for the steps behind it.
+        if (scope === context.scope) scope = withEnvWrites(scope);
       }
     }
   }
@@ -614,7 +599,9 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
         const jobScope = readMatrixScope(scope, job.value);
         const called = scalarText(lastScalar(mapEntries(job.value, 'uses')));
         if (called !== null) {
-          calls.push({ uses: called.trim(), with: mapEntries(job.value, 'with').flatMap((entry) => readNamedValues(yaml, entry.value)), scope: jobScope });
+          const { line, column } = yaml.position(job.key.start);
+          const named = (key) => mapEntries(job.value, key).flatMap((entry) => readNamedValues(yaml, entry.value));
+          calls.push({ uses: called.trim(), with: named('with'), secrets: named('secrets'), scope: jobScope, line, column });
         }
         const envScope = nestScope(jobScope, mapEntries(job.value, 'env').flatMap((entry) => readNamedValues(yaml, entry.value)));
         addSteps(mapEntries(job.value, 'steps'), {
@@ -623,10 +610,11 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
           workflowShell,
           runsOn: readRunsOn(job.value),
           inContainer: mapEntries(job.value, 'container').length > 0,
-          scope: hasEnvWrites(job.value) ? withEnvWrites(envScope) : envScope,
+          scope: envScope,
         });
       }
     }
+    for (const name of mapEntries(root, 'name')) names.push(scalarText(scalarNode(name.value)) ?? '');
     for (const runs of mapEntries(root, 'runs')) addSteps(mapEntries(runs.value, 'steps'), { workflowShell, scope });
     addSteps(mapEntries(root, 'steps'), { workflowShell, scope });
   }
@@ -658,8 +646,10 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   for (const error of yaml.errors.slice(0, 1)) {
     diagnostics.push({ code: 'yaml-syntax', message: `not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read` });
   }
-  for (const step of steps) if (step.uses !== null) calls.push(step);
-  return { yaml, steps, jobs, calls, inputDefaults, permissions, topLevelPermissions, triggers, control, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
+  for (const step of steps) {
+    if (step.uses !== null) calls.push({ uses: step.uses, with: step.with, secrets: [], scope: step.scope, line: step.usesLine, column: step.usesColumn });
+  }
+  return { yaml, steps, jobs, calls, inputDefaults, names, permissions, topLevelPermissions, triggers, control, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
 }
 
 const models = new Map();

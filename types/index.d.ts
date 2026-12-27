@@ -60,6 +60,8 @@ export interface Finding {
   message: string;
   /** What decided the severity of this finding, for a rule that has two. */
   note?: string;
+  /** True for the lower severity of a rule. Only a baseline looks at it, no report shows it. */
+  lesser?: boolean;
   endLine?: number;
   endColumn?: number;
   related?: FindingRelatedLocation[];

@@ -241,6 +241,10 @@ This also means:
   is not a separate finding, so it is not new.
 - Some rules stop at 100 findings per file. A file with more makes the scan
   incomplete, because an extra one would not be reported.
+- Some rules have a lower severity for text that only the project itself writes. A
+  finding that was recorded with it is new when outside text reaches it later. An
+  entry for the higher severity covers both, and so do entries of version 0.14.2
+  and older.
 - A renamed file, or a changed message after an upgrade or an edit, makes the
   finding new and its old entry stale.
 - A fingerprint is an unsalted hash of the rule id, file path and message. If a
