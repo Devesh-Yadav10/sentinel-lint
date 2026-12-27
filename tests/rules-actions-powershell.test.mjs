@@ -202,7 +202,7 @@ test('PowerShell: a call hands its arguments to the right parameters', () => {
     'Start-Job { param($c) iex $c } -ArgumentList $env:B',
     'Invoke-Command -ScriptBlock { param($a, $c) iex $c } -Args 1, $env:B',
     `${run}Run git $env:B`, `${run}Run -Code $env:B git`, `${run}Run -Co:$env:B git`, `${run}Run -Code:@($env:B) git`,
-    `${run}$all = @('git', $env:B); Run @all`, `${run}Run -Other $env:B`,
+    `${run}$all = @('git', $env:B); Run @all`,
     'function Rest($a) { iex $args[0] }\nRest 1 $env:B',
     'function Each { param([Parameter(ValueFromPipeline)]$a) process { iex $a } }\n$env:B | Each',
     "$null = $env:B -match '.+'; $null = 'abc' -match 'zzz'; iex $Matches[0]",
@@ -216,6 +216,43 @@ test('PowerShell: a call hands its arguments to the right parameters', () => {
     "$null = $env:B -match 'x'; if ($version -match '(a)') { iex $Matches[1] }",
     '$f = { & $f $env:B }; & $f $env:B',
     'if ($a; $b -match 1) { tool $env:B }',
+  ]);
+});
+
+test('PowerShell: names, positions, common parameters and unknown options bind as in PowerShell', () => {
+  const step = (parameters) => `function Step { ${parameters} Invoke-Expression $Command }\n`;
+  const advanced = step('[CmdletBinding()] param([string]$Command, [string]$Name)');
+  const placed = step('param([Parameter(Position = 1)]$Command, [Parameter(Position = 0)]$Name)');
+  const alias = step("param([Alias('c', 'Run')]$Command, $Name)");
+  const plain = 'function Run($a, $b, $c) { iex $b }\n';
+  for (const script of [
+    `${advanced}Step -Name x -ErrorAction Stop $env:B`, `${advanced}Step -Verbose $env:B`, `${advanced}Step -ea Stop $env:B x`,
+    `${advanced}Step -Unknown x $env:B`,
+    `${placed}Step fixed $env:B`, `${placed}Step -Name fixed $env:B`,
+    `${alias}Step -Name x -Run $env:B`, `${alias}Step x -c $env:B`,
+    `${plain}Run 1 -m x $env:B`, `${plain}Run 1 -- $env:B`, `${plain}Run -m -a 1 2 $env:B`, `${plain}Run 1 --msg $env:B\nRun 1 $env:B`,
+    'function Exec($Exe) { & $Exe @args }\nExec $env:B -m x',
+    'function Exec($Exe) { iex "$Exe $args" }\nExec git -m $env:B',
+    "$run = { param($a, $b) iex $b }; $run.Invoke('fixed', $env:B)",
+    '$run = { param($a, $b) iex $b }; $run.Invoke($list + $env:B)',
+    'Invoke-Command { param($c) iex $c } -AsJob -ArgumentList $env:B',
+    'Invoke-Command { param([Parameter(Position = 1)]$a, [Parameter(Position = 0)]$b) iex $a } -ArgumentList $env:B, 1',
+    '$sb = [Text.StringBuilder]::new(); [void]$sb.Append("a").Append($env:B); iex "$sb"',
+  ]) assert.equal(analyze(script).events.length, 1, script);
+  accepts([
+    'function Exec($Exe) { & $Exe @args }\nExec git commit -m $env:B\nExec git -m $env:B push --no-verify',
+    `${advanced}Step -Name "Build $env:B" -Command 'npm ci' -ErrorAction Stop`,
+    `${advanced}Step 'npm ci' "Build $env:B" -Verbose -ov out`,
+    step('[CmdletBinding(SupportsShouldProcess)] param($Command, $Name)') + "Step -WhatIf 'npm ci' $env:B -Confirm:$false",
+    step('param([Parameter(Position = 0)]$Command, [Parameter(Position = 1)]$Name)') + "Step -Name \"Build $env:B\" -Command 'npm ci'",
+    step("param([Parameter(ParameterSetName = 'a')]$Command, [Parameter(ValueFromRemainingArguments)]$Name)") + "Step -Name $env:B -Command 'npm ci'",
+    step("param([Parameter(HelpMessage = 'Position=1')]$Command, $Name)") + "Step 'npm ci' $env:B",
+    `${placed}Step $env:B 'npm ci'`,
+    `${alias}Step -Run fixed $env:B`,
+    `${plain}Run 1 -m $env:B 2`, `${plain}Run -Other $env:B`,
+    '$run = { param($a, $b) iex $b }; $run.Invoke($env:B, "fixed")',
+    '$run = { param($a, $b) iex $b }; $run.Invoke($env:B)',
+    "function Publish { param([ValidatePattern('^[^[]+$')]$Name) tool $Name }\nPublish $env:B",
   ]);
 });
 

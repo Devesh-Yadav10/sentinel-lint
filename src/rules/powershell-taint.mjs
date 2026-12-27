@@ -33,6 +33,20 @@ const PLAIN_TYPE = /^(?:system\.)?(?:s?byte|u?int(?:16|32|64)?|u?short|u?long|bi
 const PLAIN_MEMBER = /^(?:length|count|longlength|rank|contains|startswith|endswith|equals|indexof|indexofany|lastindexof|compareto|gethashcode|gettype|exists|isnullorempty|isnullorwhitespace|ismatch)$/;
 const ADDS_TO_OBJECT = /^(?:add|addrange|append|appendline|appendformat|insert|push|enqueue|set_item)$/;
 
+const OPTION = /^.([\p{L}_?][^\s:.[`]*)(:?)/u;
+// The attribute that makes a function take the common parameters and no unknown ones.
+const PARAMETER = /^(?:(?:system\.)?management\.automation\.)?parameter(?:attribute)?\(/;
+const CMDLET_BINDING = /^(?:(?:system\.)?management\.automation\.)?cmdletbinding(?:attribute)?(?:\(|$)/;
+const SWITCH = /(?:^|\.)switch(?:parameter)?$/;
+// Each common parameter with its short name, and true when it takes no value.
+const COMMON_PARAMETERS = [
+  ['verbose', 'vb', true], ['debug', 'db', true], ['erroraction', 'ea', false], ['warningaction', 'wa', false],
+  ['informationaction', 'infa', false], ['progressaction', 'proga', false], ['errorvariable', 'ev', false],
+  ['warningvariable', 'wv', false], ['informationvariable', 'iv', false], ['outvariable', 'ov', false],
+  ['outbuffer', 'ob', false], ['pipelinevariable', 'pv', false],
+].map(([name, short, isSwitch]) => ({ parameter: null, isSwitch, names: [name, short] }));
+const CHANGE_PARAMETERS = [['whatif', 'wi'], ['confirm', 'cf']].map((names) => ({ parameter: null, isSwitch: true, names }));
+
 const RUNS_BLOCK = /^(?:start-(?:thread)?job|sajb|invoke-command|icm)$/;
 const POSIX_SHELLS = /^(?:sh|bash|dash|zsh|ksh)$/;
 const POWERSHELLS = /^(?:pwsh|powershell)$/;
@@ -172,11 +186,15 @@ class Reader {
 
   block() {
     this.skipSpace(true);
-    const node = { type: 'block', id: this.source.at(this.index), parameters: [], body: [] };
+    const node = { type: 'block', id: this.source.at(this.index), binding: null, parameters: [], body: [] };
     if (this.peek() !== '{') return node;
     this.index += 1;
     node.body = this.nested(() => this.statements('}')) ?? [];
-    for (const statement of node.body) if (statement.type === 'parameters') node.parameters.push(...statement.names);
+    for (const statement of node.body) {
+      if (statement.type === 'parameters') node.parameters.push(...statement.names);
+      const value = statement.pipelines?.[0]?.[0]?.value;
+      if (value?.type === 'type' && CMDLET_BINDING.test(value.name)) node.binding = value.name;
+    }
     return node;
   }
 
@@ -528,17 +546,24 @@ class Reader {
     return { type: 'none' };
   }
 
+  /** The name of a type or an attribute. Only `[Alias('a')]` keeps its strings. */
   typeName() {
     let depth = 0;
-    const start = this.index;
+    const chars = [];
     while (this.index < this.text.length) {
       const char = this.peek();
+      if (this.isQuote(char)) {
+        const { text } = this.string();
+        chars.push("'", /^\[alias/i.test(chars.slice(0, 6).join('')) ? text.value.replace(/'/g, '') : '', "'");
+        continue;
+      }
       this.index += 1;
       if (char === '[') depth += 1;
       else if (char === ']') {
         depth -= 1;
-        if (depth === 0) return this.text.slice(start + 1, this.index - 1).replace(/\s+/g, '').toLowerCase();
+        if (depth === 0) return chars.join('').slice(1).toLowerCase();
       }
+      if (!/\s/.test(char)) chars.push(char);
     }
     this.unread();
     return '';
@@ -761,6 +786,11 @@ function bare(name) {
   return name.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.exe$/, '');
 }
 
+/** True for a value that cannot be a list. */
+function isOneText(node) {
+  return node?.type === 'string' || (node?.type === 'variable' && /^env:/i.test(node.name));
+}
+
 /** Walks the tree in the order in which it runs. */
 class Walk {
   constructor(budget, note) {
@@ -779,8 +809,7 @@ class Walk {
     this.scripts = new Map();
     this.running = new Set();
     this.blocks = new Map();
-    // Parameters that a call left to their default value.
-    this.presets = new Set();
+    this.shapes = new Map();
     this.missing = new Set();
     this.nesting = 0;
   }
@@ -919,7 +948,7 @@ class Walk {
   }
 
   /** Run a block with its own `$_`, `$input` and arguments. */
-  block(node, scope, { input = null, args = null, given = null, child = false, isFunction = false, sure = false } = {}) {
+  block(node, scope, { input = null, args = null, given = null, rest = null, child = false, isFunction = false, sure = false } = {}) {
     const run = (inner) => {
       if (input !== null) {
         this.bind(inner, '_', input);
@@ -928,11 +957,11 @@ class Walk {
       }
       if (args !== null) {
         this.bind(inner, 'args', args);
-        if (given !== null) this.bind(inner, 'psboundparameters', join([...given.values()]));
+        if (given !== null) this.bind(inner, 'psboundparameters', join([...given.values(), rest]));
         for (const parameter of node.parameters) {
           const key = variableKey(parameter.name);
-          const value = given === null ? args : given.get(key) ?? NOTHING;
-          const usesPreset = isFunction ? this.presets.has(`${key} ${node.id}`) : given === null || !given.has(key);
+          const value = given === null ? args : given.get(key) ?? rest ?? NOTHING;
+          const usesPreset = isFunction ? !this.shape(node).presets.has(key) : !given?.has(key);
           this.bind(inner, key, this.typed(parameter, usesPreset ? join([value, this.value(parameter.preset, inner)]) : value), parameter);
         }
       }
@@ -948,17 +977,68 @@ class Walk {
     return parameter.types.some((type) => PLAIN_TYPE.test(type) || /(?:^|\.)scriptblock$/.test(type)) ? NOTHING : value;
   }
 
+  /** What a call has to know about the parameters of a block. */
+  shape(block) {
+    const known = this.shapes.get(block);
+    if (known !== undefined) return known;
+    const { parameters } = block;
+    const all = parameters.map((parameter) => ({
+      parameter,
+      isSwitch: parameter.types.some((type) => SWITCH.test(type)),
+      names: [variableKey(parameter.name), ...parameter.types.filter((type) => /^alias\(/.test(type)).flatMap((type) => [...type.matchAll(/'([^']+)'/g)].map((match) => match[1]))],
+    }));
+    const attributes = parameters.map((parameter) => parameter.types.filter((type) => PARAMETER.test(type)));
+    const texts = attributes.flat();
+    const isAdvanced = block.binding !== null || texts.length > 0;
+    // The parameters that take arguments without a name, in order. Null when that is not known.
+    let order = all.filter(({ isSwitch }) => !isSwitch);
+    if (texts.some((text) => /remaining|parametersetname/.test(text))) order = null;
+    else if (texts.some((text) => /[(,]position=/.test(text))) {
+      const places = attributes.map((list) => /[(,]position=(\d+)[,)]/.exec(list.join(''))?.[1] ?? null);
+      const isClear = attributes.every((list, index) => (places[index] !== null) === /[(,]position=/.test(list.join('')));
+      const placed = all.map((entry, index) => ({ entry, place: Number(places[index] ?? -1) })).filter(({ place }) => place >= 0);
+      const isUnique = new Set(placed.map(({ place }) => place)).size === placed.length;
+      order = isClear && isUnique ? placed.sort((left, right) => left.place - right.place).map(({ entry }) => entry) : null;
+    }
+    const shape = {
+      all,
+      isAdvanced,
+      order,
+      common: !isAdvanced ? [] : [...COMMON_PARAMETERS, ...(/shouldprocess/.test(block.binding ?? '') ? CHANGE_PARAMETERS : [])],
+      piped: parameters.filter((parameter, index) => attributes[index].some((text) => /valuefrompipeline/.test(text))),
+      found: new Map(),
+      // Parameters with a default value that no call has used yet.
+      presets: new Set(parameters.filter(({ preset }) => preset !== null).map(({ name }) => variableKey(name))),
+    };
+    this.shapes.set(block, shape);
+    return shape;
+  }
+
+  /** The parameter that `-name` means: null when there is none, undefined when it is not clear. */
+  named(shape, name) {
+    if (shape.found.has(name)) return shape.found.get(name);
+    const { all, common } = shape;
+    let found = null;
+    for (const [list, fits] of [[all, (other) => other === name], [common, (other) => other === name], [all, (other) => other.startsWith(name)], [common, (other) => other.startsWith(name)]]) {
+      const fitting = list.filter(({ names }) => names.some(fits));
+      if (fitting.length === 0) continue;
+      found = fitting.length === 1 ? fitting[0] : undefined;
+      break;
+    }
+    shape.found.set(name, found);
+    return found;
+  }
+
   /**
-   * Which parameter gets which argument. A call that is not simple gives every
-   * parameter everything.
+   * Which parameter gets which argument, as PowerShell binds them: first the
+   * named ones, then the others in order. When that is not clear, `rest` is
+   * what every parameter may get.
    */
   hand(block, nodes, values, continued, input = null) {
-    const { parameters } = block;
+    const shape = this.shape(block);
     const given = new Map();
-    const has = (parameter, pattern) => parameter.types.some((type) => pattern.test(type));
-    const isSwitch = (parameter) => has(parameter, /(?:^|\.)switch(?:parameter)?$/);
-    const give = (parameter, value) => {
-      const key = variableKey(parameter.name);
+    const give = ({ name }, value) => {
+      const key = variableKey(name);
       given.set(key, join([given.get(key), value]));
     };
     const items = [];
@@ -966,48 +1046,87 @@ class Walk {
       const node = nodes[index];
       const text = node?.type === 'word' && node.parts[0]?.type === 'text' ? node.parts[0].text.value : '';
       if (continued.has(index) && items.length > 0) items[items.length - 1].value = join([items[items.length - 1].value, value], { list: true });
-      else items.push({ text, value, isGlued: node?.parts?.length > 1 || /:./.test(text) });
+      else items.push({ text, value, isGlued: node?.parts?.length > 1 });
     }
     const all = () => {
       const everything = join([...values, input]);
-      for (const parameter of parameters) give(parameter, everything);
-      return { given, args: everything, sure: false };
+      return { given: new Map(), args: everything, rest: everything };
     };
-    if (parameters.some((parameter) => has(parameter, /^parameter\(.*(?:position|remaining)|^parametersetname/))) return all();
-    const free = [];
-    const taken = new Set();
     if (items.some(({ text }) => /^@\w/.test(text))) return all();
+    const others = [];
+    const taken = new Set();
+    let onlyValues = false;
     for (let index = 0; index < items.length; index += 1) {
       const { text, value, isGlued } = items[index];
-      const option = DASHES.includes(text[0] ?? ' ') ? /^.([A-Za-z_]\w*)(:?)/.exec(text) : null;
-      if (option === null) {
-        free.push(value);
+      if (!onlyValues && text === '--' && !isGlued) {
+        onlyValues = true;
         continue;
       }
-      const name = option[1].toLowerCase();
-      const exact = parameters.filter((parameter) => variableKey(parameter.name) === name);
-      const found = exact.length > 0 ? exact : parameters.filter((parameter) => variableKey(parameter.name).startsWith(name));
-      if (found.length !== 1 || (option[2] === '' && option[0].length !== text.length)) return all();
-      taken.add(found[0]);
-      if (option[2] === ':' && isGlued) give(found[0], value);
-      else if (!isSwitch(found[0]) && index + 1 < items.length) {
+      const option = DASHES.includes(text[0] ?? ' ') ? OPTION.exec(text) : null;
+      if (option === null || (onlyValues && option[0].length === text.length && option[2] === '' && !isGlued)) {
+        others.push({ value, isOption: false });
+        continue;
+      }
+      const hasColon = option[2] === ':';
+      const isWhole = option[0].length === text.length && !isGlued;
+      // PowerShell splits these in two.
+      if (onlyValues || (!hasColon && !isWhole)) return all();
+      const found = this.named(shape, option[1].toLowerCase());
+      if (found === undefined || (found === null && shape.isAdvanced)) return all();
+      if (found === null) {
+        others.push({ value, isOption: true });
+        continue;
+      }
+      taken.add(found);
+      let held = isWhole ? NOTHING : value;
+      if (isWhole && (hasColon || !found.isSwitch) && index + 1 < items.length) {
         index += 1;
-        give(found[0], items[index].value);
+        if (hasColon && DASHES.includes(items[index].text[0] ?? ' ')) return all();
+        held = items[index].value;
+      }
+      if (found.parameter !== null) give(found.parameter, held);
+    }
+    // An option that the function does not know goes to $args with what follows it.
+    const free = [];
+    const args = [];
+    for (let index = 0; index < others.length; index += 1) {
+      if (!others[index].isOption) free.push(others[index].value);
+      else {
+        args.push(others[index].value);
+        if (others[index + 1]?.isOption === false) {
+          index += 1;
+          args.push(others[index].value);
+        }
       }
     }
-    for (const parameter of parameters) {
-      if (free.length > 0 && !taken.has(parameter) && !isSwitch(parameter)) give(parameter, free.shift());
-      if (input !== null && has(parameter, /^parameter\(.*valuefrompipeline/)) give(parameter, input);
+    if (free.length > 0 && shape.order === null) return all();
+    let next = 0;
+    for (const entry of shape.order ?? []) {
+      if (next === free.length) break;
+      if (taken.has(entry)) continue;
+      give(entry.parameter, free[next]);
+      next += 1;
     }
-    return { given, args: join(free), sure: true };
+    if (input !== null) for (const parameter of shape.piped) give(parameter, input);
+    return { given, args: join([...args, ...free.slice(next)]), rest: null };
+  }
+
+  /** `.Invoke(a, b)` goes by the order alone. */
+  handInOrder(block, values) {
+    const given = new Map();
+    for (const [index, { name }] of block.parameters.entries()) {
+      if (index === values.length) break;
+      given.set(variableKey(name), values[index]);
+    }
+    return { given, args: join(values.slice(block.parameters.length)), rest: null };
   }
 
   /** Run a block that is called with arguments. */
-  invoke(block, nodes, values, continued, scope, more = {}) {
+  invoke(block, handed, scope, more = {}) {
     // A block that calls itself brings nothing new.
     if (this.running.has(block.id)) return NOTHING;
     this.running.add(block.id);
-    const result = this.block(block, scope, { ...this.hand(block, nodes, values, continued), ...more });
+    const result = this.block(block, scope, { ...handed, ...more });
     this.running.delete(block.id);
     return result;
   }
@@ -1054,7 +1173,7 @@ class Walk {
       // Something above calls it, and the next pass knows it from the start.
       if (this.missing.delete(name)) this.changed = true;
       const known = (key) => this.later.get(`${key} ${block.id}`) ?? NOTHING;
-      const given = new Map(block.parameters.map((parameter) => [variableKey(parameter.name), known(`call ${variableKey(parameter.name)}`)]));
+      const given = new Map(block.parameters.map((parameter) => [variableKey(parameter.name), join([known(`call ${variableKey(parameter.name)}`), known('rest')])]));
       const inner = new Scope(scope);
       for (const [key, value] of this.seen.get(block.id) ?? []) this.bind(inner, key, value);
       const outside = this.inside;
@@ -1201,7 +1320,9 @@ class Walk {
       return value.output ?? value;
     })) : this.body(node.args, scope);
     if (object.block !== undefined && /^invoke(?:returnasis)?$/.test(name ?? '')) {
-      return this.invoke(object.block, [], [...object.block.parameters, null].map(() => args), new Set(), scope, { child: true });
+      const items = this.listed(node.args)?.map((item) => this.value(item, scope));
+      const handed = items === undefined ? { given: new Map(), args, rest: args } : this.handInOrder(object.block, items);
+      return this.invoke(object.block, handed, scope, { child: true });
     }
     if (node.value.type === 'type') {
       if (/(?:^|\.)scriptblock$/.test(node.value.name) && name === 'create') {
@@ -1211,10 +1332,24 @@ class Walk {
       if (PLAIN_TYPE.test(node.value.name) || PLAIN_MEMBER.test(name ?? '') || /(?:^|\.)math$/.test(node.value.name)) return NOTHING;
       return { ...args, literal: null, list: name === 'split' };
     }
-    if (ADDS_TO_OBJECT.test(name ?? '') ) this.addTo(scope, node.value, args);
+    if (ADDS_TO_OBJECT.test(name ?? '')) {
+      // `$list.Append(1).Append(2)` adds to $list, too.
+      let holder = node.value;
+      while (holder.type === 'member' && holder.args !== null && ADDS_TO_OBJECT.test(holder.name ?? '')) holder = holder.value;
+      this.addTo(scope, holder, args);
+    }
     if (PLAIN_MEMBER.test(name ?? '')) return NOTHING;
     if (name === 'where') return object;
     return join([object, args], { literal: null, list: name === 'split' || object.list });
+  }
+
+  /** The values of `a, b` between brackets, or undefined when it is something else. */
+  listed(statements) {
+    const element = statements.length === 1 && statements[0].pipelines?.length === 1 && statements[0].pipelines[0].length === 1 ? statements[0].pipelines[0][0] : null;
+    if (element?.type === 'value' && isOneText(element.value)) return [element.value];
+    if (element?.type !== 'value' || element.value?.type !== 'operators') return undefined;
+    const { items } = element.value;
+    return items.every((item, index) => (index % 2 === 0 ? typeof item !== 'string' : item === ',')) ? items.filter((item) => item !== ',') : undefined;
   }
 
   /** From the weakest operator to the strongest. */
@@ -1302,7 +1437,7 @@ class Walk {
     const { name: nameNode } = node;
     if (nameNode.type === 'block') {
       const values = node.args.map((arg) => this.argument(arg, scope, input));
-      return this.invoke(nameNode, node.args, values, node.continued, scope, { input: input ?? NOTHING, child: node.called === '&', sure: node.called === '.' });
+      return this.invoke(nameNode, this.hand(nameNode, node.args, values, node.continued), scope, { input: input ?? NOTHING, child: node.called === '&', sure: node.called === '.' });
     }
     const chosen = this.value(nameNode, scope);
     if (node.called !== '' && this.report(chosen, 'command-word', 'PowerShell')) {
@@ -1312,7 +1447,7 @@ class Walk {
     const args = node.args.map((arg) => this.argument(arg, scope, input));
     for (const target of node.redirections) this.value(target, scope);
     if (node.called !== '' && chosen.block !== undefined) {
-      return this.invoke(chosen.block, node.args, args, node.continued, scope, { input: input ?? NOTHING, child: true });
+      return this.invoke(chosen.block, this.hand(chosen.block, node.args, args, node.continued), scope, { input: input ?? NOTHING, child: true });
     }
     let name = chosen.literal === null ? '' : bare(chosen.literal.value);
     let rest = args;
@@ -1331,14 +1466,13 @@ class Walk {
     const block = this.functions.get(name);
     if (block !== undefined) {
       const handed = this.hand(block, node.args, args, node.continued, input);
-      for (const { name: parameter, preset } of block.parameters) {
-        const key = variableKey(parameter);
-        this.remember(`call ${key} ${block.id}`, handed.given.get(key) ?? NOTHING);
-        const isLeft = preset !== null && !(handed.sure && handed.given.has(key));
-        if (isLeft && !this.presets.has(`${key} ${block.id}`)) {
-          this.presets.add(`${key} ${block.id}`);
-          this.changed = true;
-        }
+      for (const [key, value] of handed.given) this.remember(`call ${key} ${block.id}`, value);
+      if (handed.rest !== null) this.remember(`rest ${block.id}`, handed.rest);
+      const { presets } = this.shape(block);
+      for (const key of presets) {
+        if (handed.given.has(key)) continue;
+        presets.delete(key);
+        this.changed = true;
       }
       this.remember(`args ${block.id}`, handed.args);
       if (input !== null) this.remember(`input ${block.id}`, input);
@@ -1352,13 +1486,17 @@ class Walk {
     this.missing.add(name);
     if (RUNS_BLOCK.test(name)) {
       const block = args.find((arg) => arg.block !== undefined)?.block;
-      const at = args.findIndex((arg, index) => index > 0 && /^-a\w*$/i.test(withoutDash(arg.head)) && node.args[index]?.type === 'word');
+      const at = args.findIndex((arg, index) => index > 0 && /^-(?:a|ar\w*)$/i.test(withoutDash(arg.head)) && node.args[index]?.type === 'word');
       if (block !== undefined && at !== -1) {
         const end = args.findIndex((arg, index) => index > at && /^-[A-Za-z]+$/.test(withoutDash(arg.head)));
         const values = args.slice(at + 1, end === -1 ? args.length : end);
         // Each part of the list is an argument of the block.
-        if (values.length === 1 && values[0].uses.length > 0) for (let count = 0; count < block.parameters.length; count += 1) values.push(values[0]);
-        return this.invoke(block, [], values, new Set(), scope, { child: true });
+        if (values.length === 1 && values[0].uses.length > 0 && !isOneText(node.args[at + 1])) for (let count = 0; count < block.parameters.length; count += 1) values.push(values[0]);
+        // A job binds as a call does. Invoke-Command on the same machine goes by the order alone.
+        const { all, order } = this.shape(block);
+        const isPlain = !name.startsWith('i') || (order !== null && order.length === all.length && order.every((entry, place) => entry === all[place]));
+        const everything = join(values);
+        return this.invoke(block, isPlain ? this.hand(block, [], values, new Set()) : { given: new Map(), args: everything, rest: everything }, scope, { child: true });
       }
     }
     if (name === 'iex' || name === 'invoke-expression') {

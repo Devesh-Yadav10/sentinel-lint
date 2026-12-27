@@ -56,6 +56,7 @@ const INPUTS = {
   'braces that never close in PowerShell': ['.github/workflows/a.yml', powerShellStep(`"${fill('${')}"`)],
   'members in PowerShell': ['.github/workflows/a.yml', powerShellStep(`$x${fill('.a')}`)],
   'calls in PowerShell': ['.github/workflows/a.yml', powerShellStep(`function f($p) { iex $p } ${fill('; f $env:T')}`)],
+  'parameters and calls in PowerShell': ['.github/workflows/a.yml', powerShellStep(`function f(${Array.from({ length: 2500 }, (_, i) => `$p${i}`).join(', ')}) { iex $p1 } ${'; f @a $env:T'.repeat(1500)}`)],
   'functions in PowerShell': ['.github/workflows/a.yml', powerShellStep(Array.from({ length: 5000 }, (_, i) => `function f${i} { iex $x${i} }; $x${i} = $env:T; f${i}`).join('; '))],
   'eval calls': ['a.js', 'eval('.repeat(200_000)],
   'line breaks in an HTML text': ['a.js', `a.innerHTML = \`${'\n'.repeat(400_000)}x\` y`],

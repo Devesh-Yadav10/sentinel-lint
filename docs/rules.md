@@ -209,9 +209,10 @@ matrix is still read as Bash. These uses are reported:
 
 Copies are followed through assignments, strings, `+`, `-f`, `-replace`,
 `-split`, `-join`, methods such as `.Trim()`, pipelines, script blocks, loops
-and functions of the same script. In a simple call each parameter gets its own
-argument, by name or position. In any other call every parameter gets all of
-them. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
+and functions of the same script. Each parameter gets its own argument, by name, alias
+or position. An option that a simple function does not know goes to `$args` with
+the argument behind it. When it is not clear which parameter gets what, as with
+`@splat` arguments, every parameter gets all of them. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
 `Write-Output $env:NAME` and
 `git checkout $env:NAME` are accepted, because PowerShell does not split a value
 into words. Windows PowerShell 5.1 does not escape double quotes inside a value
@@ -228,7 +229,7 @@ Not covered yet: text that is written to a script file and run later,
 splatting into a command that is not a function of the script, `Start-Process`, `Add-Type`, `-EncodedCommand`, `Invoke-Command`
 with text, `$ExecutionContext.InvokeCommand`, aliases that the script makes, `Tee-Object
 -Variable`, `-OutVariable`, a calculated property as in
-`Select-Object @{N='x'; E={iex $_}}`, `[void]$list.Append($env:NAME)`, the
+`Select-Object @{N='x'; E={iex $_}}`, the
 message of a thrown error, and a value that is read with
 `[Environment]::GetEnvironmentVariable` or `Get-Item env:NAME`. A string or a
 bracket that never closes, or nesting that is too deep, gives a diagnostic.
