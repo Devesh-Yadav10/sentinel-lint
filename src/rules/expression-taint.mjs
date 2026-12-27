@@ -2302,6 +2302,12 @@ class WrittenFiles {
     this.byName.set(name, { path, use });
     this.byPath.set(path, use);
   }
+
+  /** Files outlive the substitution or the shell that wrote them. Whether that one ran is not known. */
+  passOn(context) {
+    if (!chargeAnalysisWork(context, this.byPath.size)) return;
+    for (const [path, use] of this.byPath) if (use !== undefined) this.outer?.byPath.set(path, strongerUse(this.outer.at(path), use));
+  }
 }
 
 /**
@@ -4559,7 +4565,9 @@ function analyzeSubstitution(part, state, events, context, arithmeticOperand = f
   const nested = { ...context, depth: context.depth + 1 };
   if (part.arithmetic === true) return analyzeArithmetic(part.tokens, state, events, nested);
   const before = events.length;
-  analyzeTokens(part.tokens, new TaintState(state), events, nested);
+  const inner = new TaintState(state);
+  analyzeTokens(part.tokens, inner, events, nested);
+  inner.files.passOn(context);
   if (!arithmeticOperand) return;
   // Count a direct copy once, even when the expansion inside was unquoted.
   const { found } = outputTaint(part, state, context, 0, true);
@@ -5046,13 +5054,6 @@ function analyzeTokens(tokens, state, events, outerContext) {
     context.stdinInputUse = stdinInputUse;
     noteFileWrite(command, words, stdinInputUse, stdoutTargets, commandOutputs, noclobber, preCommandState, state, context);
 
-    for (const candidate of candidates) {
-      const source = shellInputSource(words, candidate);
-      if (source === null) continue;
-      const use = source.file !== undefined ? preCommandState.getFile?.(source.file) : source.stdin === true ? stdinInputUse : inputAtFd(source.fd, source.fdUnknown);
-      if (useRank(use) === 3) addEvent(events, use.part, use.provenance, 'shell-input', candidate.commandName);
-    }
-
     // What this command does with the input it gets: a program that is not
     // known to read it as data is reported, as it can run the text.
     const callsFunction = candidates.some(({ commandName }) => functions.has(commandName) || context.functionNames.has(commandName));
@@ -5259,9 +5260,12 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (shell !== undefined) {
         const nested = nestedShellState(words, wordIndex, shell.effectiveIndex, preCommandState, context);
         analyzeNestedShellCode(word, nested, events, context, shell.commandName);
+        nested.files.passOn(context);
       }
       if (resolved.commandName === 'eval' && wordIndex === resolved.effectiveIndex + 1 && wordIndex === words.length - 1 && word.parts.every((part) => part.name === undefined)) {
-        analyzeNestedShellCode(word, new TaintState(preCommandState), events, context, null);
+        const nested = new TaintState(preCommandState);
+        analyzeNestedShellCode(word, nested, events, context, null);
+        nested.files.passOn(context);
       }
       if (wordIndex === trapped && wordIndex !== -1) {
         // It runs when the names can have other values.
@@ -5269,6 +5273,14 @@ function analyzeTokens(tokens, state, events, outerContext) {
         nested.forgetsNumbers = true;
         analyzeNestedShellCode(word, nested, events, context, null);
       }
+    }
+
+    // Behind the words, as a substitution in one of them can write the file.
+    for (const candidate of candidates) {
+      const source = shellInputSource(words, candidate);
+      if (source === null) continue;
+      const use = source.file !== undefined ? preCommandState.getFile?.(source.file) : source.stdin === true ? stdinInputUse : inputAtFd(source.fd, source.fdUnknown);
+      if (useRank(use) === 3) addEvent(events, use.part, use.provenance, 'shell-input', candidate.commandName);
     }
 
     const file = runFile(words, resolved, writes);

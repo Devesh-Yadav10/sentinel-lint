@@ -3781,6 +3781,37 @@ test('a script file is run by its own path', () => {
   assert.deepEqual(events('echo "$TAINTED" > f.sh\n./f.sh').map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'the shell']]);
 });
 
+test('a script file that a substitution writes is followed', () => {
+  for (const script of [
+    'x=$(echo "$TAINTED" > f.sh)\nbash f.sh',
+    'x=$(echo "$TAINTED" > f.sh)\n./f.sh',
+    'x=`echo "$TAINTED" > f.sh`\nbash f.sh',
+    'echo "$(echo "$TAINTED" > f.sh)"\nbash f.sh',
+    'bash f.sh "$(echo "$TAINTED" > f.sh)"',
+    'cat <(echo "$TAINTED" > f.sh)\nbash f.sh',
+    'cat <(x=$(echo "$TAINTED" > f.sh))\nbash f.sh',
+    'x=$(y=$(z=$(echo "$TAINTED" | tee f.sh)))\nbash f.sh',
+    'x=$(cd dir; echo "$TAINTED" > f.sh)\nbash dir/f.sh',
+    'x=$(( $(echo "$TAINTED" > f.sh; echo 1) + 1 ))\nbash f.sh',
+    'cat <<EOF\n$(echo "$TAINTED" > f.sh)\nEOF\nbash f.sh',
+    'echo hi > "$(echo "$TAINTED" > f.sh; echo log)"\nbash f.sh',
+    '[[ -n $(echo "$TAINTED" > f.sh) ]]\nbash f.sh',
+    "bash -c 'echo \"$TAINTED\" > f.sh'\nbash f.sh",
+    "eval 'echo \"$TAINTED\" > f.sh'\nbash f.sh",
+    'x=$(echo fixed > f.sh)\necho "$TAINTED" > f.sh\nbash f.sh',
+    'echo "$TAINTED" > f.sh\nif test -n "$A"; then x=$(echo fixed > f.sh); fi\nbash f.sh',
+  ]) assert.ok(runsFile(script), script);
+  for (const script of [
+    'x=$(echo fixed > f.sh)\nbash f.sh',
+    'x=$(echo "$TAINTED" > f.sh)\necho fixed > f.sh\nbash f.sh',
+    'x=$(echo "$TAINTED" > f.sh; echo fixed > f.sh)\nbash f.sh',
+    'x=$(echo "$TAINTED" > other.sh)\nbash f.sh',
+    'x=$(cd dir; echo "$TAINTED" > f.sh)\nbash f.sh',
+    'x=$(echo "$TAINTED" > f.txt)\nwc -c f.txt',
+    "trap 'echo \"$TAINTED\" > f.sh' EXIT\nbash f.sh",
+  ]) assert.deepEqual(events(script), [], script);
+});
+
 test('a file that only looks like the written one stays quiet', () => {
   for (const script of [
     // Fixed text, also when another spelling of the path replaces the untrusted text.
@@ -3872,7 +3903,7 @@ test('a workflow that runs the script file it wrote is reported', async (t) => {
           PR_TITLE: \${{ github.event.pull_request.title }}
         run: ${script}
 `)), DATAFLOW);
-  for (const script of ['echo "$PR_TITLE" > f.sh; . ./f.sh', 'echo "$PR_TITLE" > f.sh; chmod +x f.sh; ./f.sh']) assert.equal((await run(script)).length, 1, script);
+  for (const script of ['echo "$PR_TITLE" > f.sh; . ./f.sh', 'echo "$PR_TITLE" > f.sh; chmod +x f.sh; ./f.sh', 'x=$(echo "$PR_TITLE" > f.sh); bash f.sh']) assert.equal((await run(script)).length, 1, script);
   assert.deepEqual(await run('echo "$PR_TITLE" > title.txt; ./tool title.txt'), []);
 });
 
