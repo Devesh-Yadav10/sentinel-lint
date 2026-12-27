@@ -768,6 +768,9 @@ class Reader {
   }
 }
 
+// With more names every parameter gets the whole table.
+const MAX_TABLE_KEYS = 100;
+
 /** Put values together. Each untrusted name counts once. */
 function join(values, more = {}) {
   let uses = [];
@@ -1046,6 +1049,7 @@ class Walk {
     }
     const shape = {
       all,
+      tables: new Map(),
       isAdvanced,
       order,
       rest: order === null ? null : rest,
@@ -1072,6 +1076,23 @@ class Walk {
     }
     shape.found.set(name, found);
     return found;
+  }
+
+  /** The parameters that the names of a table mean, each with the sources of its values. Null when that is not clear. */
+  placesOf(shape, entries) {
+    if (shape.tables.has(entries)) return shape.tables.get(entries);
+    let places = this.charge(entries.size) ? new Map() : null;
+    for (const [name, { uses }] of entries) {
+      if (places === null) break;
+      const found = this.named(shape, name);
+      if (found === undefined || (found === null && shape.isAdvanced)) places = null;
+      else {
+        if (!places.has(found)) places.set(found, new Set());
+        for (const { sourceEnv } of uses) places.get(found).add(sourceEnv);
+      }
+    }
+    shape.tables.set(entries, places);
+    return places;
   }
 
   /**
@@ -1106,9 +1127,10 @@ class Walk {
       const { text, value, isGlued } = items[index];
       if (/^@\w/.test(text)) {
         // `@name` with the pairs of a table gives each one by its name.
-        for (const [name, held] of value.entries) {
-          const found = this.named(shape, name);
-          if (found === undefined || (found === null && shape.isAdvanced)) return all();
+        const places = this.placesOf(shape, value.entries);
+        if (places === null) return all();
+        for (const [found, names] of places) {
+          const held = names.size === 0 ? NOTHING : { ...NOTHING, uses: value.uses.filter(({ sourceEnv }) => names.has(sourceEnv)) };
           // An unknown one goes to $args alone.
           if (found === null) loose.push(held);
           else {
@@ -1324,7 +1346,7 @@ class Walk {
       }
       case 'hash': {
         const values = node.body.map((value) => this.value(value, scope));
-        const entries = node.keys === null ? undefined : new Map(node.keys.map((key, index) => [key, values[index]]).filter(([key]) => key !== null));
+        const entries = node.keys === null || node.keys.length > MAX_TABLE_KEYS ? undefined : new Map(node.keys.map((key, index) => [key, values[index]]).filter(([key]) => key !== null));
         return join(values, { list: false, entries });
       }
       case 'block': return { ...NOTHING, block: node, output: this.block(node, scope, { input }) };
@@ -1499,12 +1521,12 @@ class Walk {
   argument(node, scope, input) {
     const text = node.type === 'word' && node.parts.length === 1 && node.parts[0].type === 'text' ? node.parts[0].text.value : '';
     const value = this.value(node, scope, input);
-    if (!/^@\w+$/.test(text)) return value;
+    // Behind the work limit there is no text.
+    if (!/^@\w+$/.test(text) || value.literal === null) return value;
     const held = this.read(scope, { name: text.slice(1), start: value.literal.at(0), end: value.literal.end(text.length) });
     const key = variableKey(text.slice(1));
     this.splatted.add(key);
-    const known = this.touched.has(key) ? undefined : held.entries;
-    const entries = known && new Map([...known].map(([name, { uses }]) => [name, uses.length === 0 ? NOTHING : { ...NOTHING, uses: held.uses.filter(({ sourceEnv }) => uses.some((use) => use.sourceEnv === sourceEnv)) }]));
+    const entries = this.touched.has(key) ? undefined : held.entries;
     return held.uses.length === 0 && !entries ? value : { ...held, literal: null, list: true, head: text, entries };
   }
 

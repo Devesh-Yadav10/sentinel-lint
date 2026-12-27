@@ -290,6 +290,18 @@ test('PowerShell: a table behind @ gives each value to the parameter with its na
   ]);
 });
 
+test('PowerShell: many tables behind @ are read once', () => {
+  const run = 'function F($Exe, $Name) { iex $Exe }\n';
+  const keys = (count) => Array.from({ length: count }, (_, index) => `k${index} = $env:B`).join('; ');
+  accepts([`${run}$p = @{ ${keys(99)}; Name = $env:B }\n${'F @p\n'.repeat(2000)}`]);
+  // With more names every parameter gets the whole table.
+  reports('dangerous-consumer', [`${run}$p = @{ ${keys(3000)} }\n${'F @p\n'.repeat(3000)}`]);
+  // The work limit is a note and no crash.
+  const { events, diagnostics } = analyzePowerShellTaint(`${run}$p = @{ ${keys(200)} }\n${'F @p\n'.repeat(40000)}`, [{ name: 'B', sourceEnv: 'B' }], {});
+  assert.equal(events.length, 1);
+  assert.deepEqual(diagnostics.map(({ code }) => code), ['shell-parser-work-limit']);
+});
+
 test('PowerShell: the options of a job stand in any order and can hold their value', () => {
   const RUN = '{ param($c) Invoke-Expression $c }';
   reports('dangerous-consumer', [

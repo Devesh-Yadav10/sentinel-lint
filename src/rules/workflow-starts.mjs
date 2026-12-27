@@ -346,13 +346,31 @@ function startByAction(call, file) {
 
 const RUNS_FILES_RE = /\b(?:python[\d.]{0,8}|node|deno|bun|tsx|ruby|perl|php|(?:ba|z|k)?sh|source|exec|run:?|in|xargs|parallel)\s|(?:^|[;&|])[ \t]*(?:\.\/)?(?:[\w.-]+\/)?$/;
 
+// Where a command can start, with the rest of it, and the folder of a step.
+const FOLDER_COMMAND_RE = /(?:^|[;&|({`"']|\b(?:then|do|else|run:|RUN))[ \t@-]*(?:(?:if|while|!|sudo|time|nice|exec|command|xargs)[ \t]+)*(?:(cd|pushd|ls)[ \t]+([^;&|)`\n]*)|(find)[ \t]+([^;&|`\n]*))|\b(working-directory):[ \t]*([^\n#]*)/gm;
+const WORD_RE = /(?:"[^"\n]*"|'[^'\n]*'|[^\s"'])+/g;
+const isVendorFolder = (word) => /(?:^|\/)vendor(?:\/|$)/.test(word);
+
+/** True when such a command works in a vendor folder. `find . -name vendor -prune` skips it. */
+function usesVendorFolder(command, rest) {
+  const words = [...rest.matchAll(WORD_RE)].map(([word]) => word.replace(/["'\\]/g, ''));
+  if (command === 'ls') return words.some((word) => !word.startsWith('-') && isVendorFolder(word) && !/\.(?:json|lock|md|mod|sum|toml|txt|ya?ml)$/.test(word));
+  if (command !== 'find') return isVendorFolder(words.find((word) => !word.startsWith('-')) ?? '');
+  const tests = words.findIndex((word) => /^(?:-(?![HLP]$)|[(!])/.test(word));
+  if ((tests === -1 ? words : words.slice(0, tests)).some(isVendorFolder)) return true;
+  if (tests === -1 || words.includes('-prune')) return false;
+  return words.some((word, index) => /^-i?(?:name|path|wholename|regex)$/.test(word) && /\bvendor\b/.test(words[index + 1] ?? '') && !/^(?:!|-not)$/.test(words[index - 1] ?? ''));
+}
+
 /** True when a program or a loop takes files of a vendor folder by a wildcard, as in `python3 vendor/*.py`, `find vendor` or `cd vendor`. */
 function runsVendorFiles(text) {
+  if (!text.includes('vendor')) return false;
   for (const { index } of text.matchAll(/\bvendor\/[^\s"'`;|&]{0,200}[*?[{]/g)) if (RUNS_FILES_RE.test(lineBefore(text, index, 200))) return true;
-  return text.includes('vendor') && text.split('\n').some((line) => {
-    const start = line.search(/\b(?:(?:find|ls|cd|pushd)\s|working-directory:)/);
-    return start !== -1 && /\bvendor\b/.test(line.slice(start));
-  });
+  for (const [, command, rest, find, tests, key, folder] of text.replace(/\\\r?\n/g, ' ').matchAll(FOLDER_COMMAND_RE)) {
+    const given = rest ?? tests ?? folder;
+    if (given.includes('vendor') && usesVendorFolder(command ?? find ?? key, given)) return true;
+  }
+  return false;
 }
 
 /** A copied library in a vendor folder can offer to start a workflow. Only a file that something names is run. */

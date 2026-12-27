@@ -2324,7 +2324,15 @@ function splitSimpleCommands(tokens, bashArrays = false) {
   return commands;
 }
 
+// Copies have a limit of their own. Behind it they are not followed, and the rest of the script is still read.
 const MAX_COPIED_FILES = 500;
+const MAX_COPY_WORK = 100000;
+
+/** What is left of that limit for the whole script. */
+function copyBudget(context) {
+  if (!context.budget) return { remaining: MAX_COPY_WORK, files: MAX_COPIED_FILES };
+  return (context.budget.copies ??= { remaining: MAX_COPY_WORK, files: MAX_COPIED_FILES });
+}
 
 /** The fixed texts of a piece of a path with `*`, `?` or `[a-z]` between them. */
 const globTexts = (piece) => piece.split(/\*|\?|\[[^\]]{0,100}\]/);
@@ -2380,7 +2388,7 @@ class WrittenFiles {
    * The files that a name with `*` in it, or a folder, brings along: what they
    * hold, and their names behind the last piece of it. `target` is the new place.
    */
-  below(name, target, isRecursive, context) {
+  below(name, target, isRecursive, limit) {
     const path = this.path(name);
     // cp does not copy a folder into itself.
     const ownFolder = `${this.path(target)}/`;
@@ -2389,19 +2397,26 @@ class WrittenFiles {
     const found = new Map();
     for (let files = this; files !== null; files = files.outer) {
       for (const known of [files.byPath, files.textByPath]) {
-        if (!chargeAnalysisWork(context, known.size)) return [];
+        if (!spendBudget(limit, known.size)) return [];
         for (const key of known.keys()) {
-          if (found.size === MAX_COPIED_FILES) return [...found.values()];
+          if (limit.files === 0) return [...found.values()];
           const pieces = key.split('/');
           const isFile = pieces.length === pattern.length;
           if (found.has(key) || key.startsWith(ownFolder) || (isFile ? !hasGlob : pieces.length < pattern.length || !isRecursive || (pattern.length === 0 && /^(?:$|~|\.\.|\u0000)/.test(pieces[0]))) || !pattern.every((texts, index) => fitsName(texts, pieces[index]))) continue;
           let holder = this;
           while (holder !== null && !holder.textByPath.has(key)) holder = holder.outer;
+          limit.files -= 1;
           found.set(key, { use: this.at(key), text: holder?.textByPath.get(key) ?? null, named: pieces.slice(Math.max(0, pattern.length - 1)), inside: pieces.slice(pattern.length) });
         }
       }
     }
     return [...found.values()];
+  }
+
+  /** True when a write that surely ran left a file with fixed text there. */
+  isFixed(name) {
+    const entry = this.entry(this.path(name));
+    return entry !== undefined && entry.use === undefined && entry.doubt === '' && this.doubt(name) === '';
   }
 
   setText(name, piece) {
@@ -4746,8 +4761,10 @@ function copiedTexts(command, words, state, context) {
   const operands = candidate.baseName === 'tee' ? [] : words.slice(candidate.effectiveIndex + 1);
   if (!chargeAnalysisWork(context, operands.length + 1)) return [];
   if (candidate.baseName === 'tee' || operands.some((word) => staticWordText(word) === '-') || mayReadStdin(command, words, context)) {
-    pieces.push(...context.pipedTexts ?? []);
-    for (const [index, item] of command.entries()) if (item.type === 'redirection-operator' && item.token.operator === '<' && command[index + 1]?.word !== undefined) add(command[index + 1].word);
+    const isInput = (item, index) => item.type === 'redirection-operator' && item.token.operator.startsWith('<') && redirectionFdBefore(command, index) === 0;
+    // `< file` and a here-document take the place of the pipe.
+    if (!command.some(isInput)) pieces.push(...context.pipedTexts ?? []);
+    for (const [index, item] of command.entries()) if (isInput(item, index) && item.token.operator === '<' && command[index + 1]?.word !== undefined) add(command[index + 1].word);
   }
   for (const word of operands.slice(0, 100)) add(word);
   return pieces;
@@ -4795,6 +4812,10 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
   const endsBlock = command.closedSubshell !== null || command.classification.frameOps.some(({ op }) => op === 'close');
   if (!endsBlock) for (const { text, append, force } of stdoutTargets) if (!append && (force || !noclobber) && command.executionCertain === true) state.files.setText(text, null);
   const copy = candidates.find(({ baseName }) => /^(?:cp|mv|ln|install|rsync)$/.test(baseName));
+  const limit = copyBudget(context);
+  // Behind these a file can be gone, and a copy of it does nothing.
+  const { movesFiles } = limit;
+  if (candidates.some(({ baseName }) => /^(?:mv|rm|unlink)$/.test(baseName))) limit.movesFiles = true;
   if (copy !== undefined) {
     const operands = words.slice(copy.effectiveIndex + 1).map(fileKey);
     // The word behind `install -m` is a mode and no file.
@@ -4813,11 +4834,18 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
     const use = files.length === 2 ? state.getFile(files[0]) : null;
     if (use !== null && use !== undefined) state.setFile(files[1], use);
     // A copy that may not happen leaves the text from before, and so does one into a folder.
+    const isFollowed = limit.remaining > 0 && limit.files > 0;
+    const isCertain = command.executionCertain === true && isFollowed && copy.baseName !== 'rsync' && !operands.some((text) => /^(?:-[A-Za-z]*[niu]|--(?:interactive|no-clobber|update))/.test(text));
     const addText = (target, text, replaces) => {
       if (text !== null) state.files.setText(target, joinedText([text], replaces ? null : state.files.text(target)));
       else if (replaces) state.files.setText(target, null);
     };
-    if (files.length === 2) addText(files[1], state.files.text(files[0]), command.executionCertain === true);
+    if (files.length === 2) {
+      const text = state.files.text(files[0]);
+      // Fixed text in the place of the old file, as with `cp safe.sh f.sh`. Without the first one cp changes nothing.
+      if (isCertain && movesFiles !== true && text !== null && !text.expands && !context.functionNames.has(copy.commandName) && state.files.isFixed(files[0]) && identityCertain === true && operands.length === 2 && /^(?:cp|mv)$/.test(copy.baseName)) state.deleteFile(files[1]);
+      addText(files[1], text, isCertain);
+    }
     // The last word can be a folder. Then every file keeps its name in there.
     if (!chargeAnalysisWork(context, files.length)) return;
     for (const file of files.slice(0, -1)) {
@@ -4830,9 +4858,11 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
     }
     const isRecursive = /^(?:mv|ln)$/.test(copy.baseName) || (copy.baseName !== 'install' && operands.some((text) => /^(?:-[A-Za-z]*[rRa][A-Za-z]*|--(?:recursive|archive))$/.test(text)));
     for (const file of files.slice(0, -1)) {
-      if (file === '' || (!isRecursive && !/[*?[]/.test(file))) continue;
+      const hasGlob = /[*?[]/.test(file);
+      if (file === '' || (!isRecursive && !hasGlob)) continue;
+      if (!hasGlob && (state.files.text(file) !== null || state.getFile(file))) continue;
       // A folder that is there already gets the copied one inside.
-      for (const { use: held, text, named, inside } of state.files.below(file, files.at(-1), isRecursive, context)) {
+      for (const { use: held, text, named, inside } of state.files.below(file, files.at(-1), isRecursive, limit)) {
         for (const pieces of [named, inside]) {
           if (pieces.length === 0) continue;
           const target = `${files.at(-1)}/${pieces.join('/')}`;
@@ -4875,8 +4905,10 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
     for (const { text } of teeTargets(words, candidate.effectiveIndex)) if (fdFileNumber(text) === null) state.files.setText(text, null);
   }
   const fixedText = redefined || context.writtenScripts === null ? null : fixedOutputText(command, words, candidate, context);
+  // `cat safe.sh > f.sh`, where all that it prints is known and names no variable.
+  const joinsFixed = joinsFiles && copied.length > 0 && words.slice(candidate.effectiveIndex + 1).every((word) => state.files.text(fileKey(word))?.expands === false);
   for (const { text, append, force } of targets) {
-    const replaces = !redefined && (copies || printsArguments) && identityCertain === true && command.executionCertain === true && !append && (force || !noclobber);
+    const replaces = !redefined && (copies || printsArguments || joinsFixed) && identityCertain === true && command.executionCertain === true && !append && (force || !noclobber);
     // A write that may not happen leaves the text from before, so both count.
     if (copied.length > 0) state.files.setText(text, joinedText(copied, state.files.text(text)));
     else if (fixedText !== null) {
@@ -4884,7 +4916,7 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
       state.files.setText(text, { ...fixedText, before, expands: before?.expands === true || /[$`]/.test(fixedText.text) });
     }
     if (outputUse === null || outputUse === undefined) {
-      if (replaces && (copies || fixedOutput)) state.deleteFile(text);
+      if (replaces && (copies || fixedOutput || joinsFixed)) state.deleteFile(text);
       continue;
     }
     const use = { ...outputUse, derived: true };

@@ -86,8 +86,12 @@ test('cmd finds inline code behind other options, prefixes and languages', () =>
 test('cmd reads percent escapes again for CALL, including subroutine arguments', () => {
   assert.deepEqual(uses('call cmd /c echo %%B%%\ncall call t.cmd %%%%B%%%%'), ['%%B%%', '%%%%B%%%%']);
   assert.deepEqual(uses('call t.cmd 100%%%% %%B%%\necho %%B%%\ncall /? %%B%%'), ['%%B%%']);
-  // Real cmd.exe only prints the value here, but another cmd reads it again in a pipe.
-  assert.deepEqual(uses('call echo %%B%%\n@call  echo.%%B%%>>%GITHUB_OUTPUT%\ncall call echo %%%%B%%%%\nif x==x call echo "%%B%%"'), []);
+  // A real cmd.exe (Windows Server 2022 and 2025) ran nothing and wrote no file here, with 28 values such as
+  // `x & cmd`, `x" & cmd`, `x | cmd`, `x > file` and a line break. The same values ran in `echo %B%`.
+  for (const script of ['call echo %%B%%', 'call echo "%%B%%"', '@call  echo K=%%B%%>>%GITHUB_OUTPUT%', 'if x==x call echo "%%B%%"', 'if x==x call echo %%B%%', 'call call echo %%%%B%%%%', 'call call echo "%%%%B%%%%"', '(\ncall echo %%B%%\n)', '(call echo "%%B%%")', '(\ncall call echo %%%%B%%%%\n)', 'for %%i in (1 2) do call echo %%B%%', 'call title %%B%%', 'call echo %%B%% >nul 2>&1']) assert.deepEqual(uses(script), [], script);
+  // `\..\x.cmd` is a program behind these.
+  for (const script of ['call echo.%%B%%', 'call echo.%%B%%>>%GITHUB_OUTPUT%', 'call echo:%%B%%', 'call echo/%%B%%']) assert.deepEqual(uses(script), ['%%B%%'], script);
+  // Another cmd reads it again in a pipe.
   assert.deepEqual(uses('call echo %%B%% | findstr x\n(call echo %%B%%) | findstr x\ncall echo %%B%%>x.cmd'), ['%%B%%', '%%B%%', '%%B%%']);
   const script = 'call :label %%B%%\nexit /b\n:label\necho %1';
   assert.deepEqual(uses(script), ['%%B%%']);

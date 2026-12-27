@@ -340,7 +340,8 @@ function commands(tokens, note) {
 
 /** True for a command that takes all its words as text. A pipe or another cmd reads a copy of them again. */
 function takesText(words, name) {
-  if (/^(?:if|echo|set|title)(?![\w-])/.test(name)) return true;
+  // `echo.` looks for a program first, so a path can follow it.
+  if (/^(?:if|echo|set|title)$/.test(name)) return true;
   const program = name.replace(/\.exe$/, '');
   if (words.some(({ text }) => RUNS_TEXT_OPTION.test(text))) return false;
   return program === 'curl' || (Object.hasOwn(TEXT_SUBCOMMANDS, program) && TEXT_SUBCOMMANDS[program].test(words[1]?.text ?? ''));
@@ -582,8 +583,17 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
             break;
           }
           const expanded = reparse([args], true);
-          // `call echo %%NAME%%` prints the value, but not behind or in front of a pipe.
-          const prints = isData && /^(?:echo|title)(?![\w-])/i.test(expanded.text);
+          // `call echo %%NAME%%` prints the value, but not behind or in front of a pipe. CALL does read the line
+          // again, but then `&` and `|` end it without a run and `>` goes nowhere. The answers of a real cmd.exe
+          // (Windows Server 2022 and 2025), each time with a command or a file name behind the sign:
+          //   value       echo %B%        call echo %%B%%     call echo "%%B%%"   call call echo %%%%B%%%%
+          //   x & ...     runs            prints nothing      prints the text     prints nothing
+          //   x | ...     runs            prints nothing      prints the text     prints nothing
+          //   x > ...     writes a file   prints x            prints the text     prints x
+          //   x" & ...    prints          prints the text     prints nothing      prints the text
+          //   line break  prints x        prints x            prints "x           prints x
+          // The same in a block, behind `if` and in `for`. But `call echo.%%B%%` runs a program for `\..\x.cmd`.
+          const prints = isData && /^(?:echo|title)\s/i.test(expanded.text);
           if (!prints) report(percentUses([expanded], false), 'percent-expansion', 'call');
           const next = /^call[ \t]+/i.exec(expanded.text);
           if (!next) break;

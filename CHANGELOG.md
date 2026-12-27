@@ -11,9 +11,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `actions/expression-dataflow` follows a value that `sed` puts into a script file, as in `sed -i "s|VERSION|$NAME|" deploy.sh; ./deploy.sh`.
 - `actions/expression-dataflow` looks behind programs that only start another one: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and `find -exec`, as in `timeout 5 bash -c "tool $NAME"` or `timeout 5 ./f.sh`.
 - `actions/expression-dataflow` reads the text that `printf` writes to a script file with a fixed format, as in `printf 'eval %s\n' '$NAME' > f.sh`.
-- `actions/expression-dataflow` no longer reports a script file that is emptied under a name from a variable, as in `: > "$file"`.
-- In cmd steps a caret at the end of a remark does not hide the next line, a block in a pipe is read again, as in `(echo %%NAME%%) | tool`, and a command behind `2>nul` is seen. `"%NAME:"=%"` and `call echo %%NAME%%` are accepted where cmd only prints or stores the value outside a block `( )` and nothing writes it to a file, other than `GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_STEP_SUMMARY`.
-- In PowerShell steps a parameter with `ValueFromRemainingArguments` gets only what the other parameters leave, so `Exec git tag $env:NAME` is accepted for a wrapper that runs `& $Exe @Rest`. `-Name -- $env:NAME` is followed. The values of `$table = @{ ... }` in `Func @table` go to the parameters with these names.
+- `actions/expression-dataflow` no longer reports a script file that is emptied under a name from a variable, as in `: > "$file"`, or replaced by a script with fixed text, as in `cp safe.sh f.sh` or `cat safe.sh > f.sh`.
+- In cmd steps a caret at the end of a remark does not hide the next line, a block in a pipe is read again, as in `(echo %%NAME%%) | tool`, and a command behind `2>nul` is seen. `"%NAME:"=%"` is accepted where cmd only prints or stores the value outside a block `( )`, and `call echo %%NAME%%` anywhere, as long as nothing writes them to a file other than `GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_STEP_SUMMARY`. `call echo.%%NAME%%` is still reported, because it starts a program for some paths.
+- In PowerShell steps a parameter with `ValueFromRemainingArguments` gets only what the other parameters leave, so `Exec git tag $env:NAME` is accepted for a wrapper that runs `& $Exe @Rest`. `-Name -- $env:NAME` is followed. The values of `$table = @{ ... }` in `Func @table` go to the parameters with these names. A `@name` behind the work limit of the reader no longer ends the rule with an error.
+- `actions/script-injection` and the rules beside it no longer count files in a `vendor` folder as run because of `find . -name vendor -prune` or `find . -not -path './vendor/*'`.
 
 ## [0.15.0] - 2026-12-27
 

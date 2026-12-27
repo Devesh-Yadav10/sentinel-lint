@@ -1387,6 +1387,7 @@ test('text in a file is followed when a program copies the file', () => {
     'cat a.txt > f.sh', 'cat a.txt >> f.sh', 'cat -- a.txt > f.sh', "echo 'echo hi' > h.sh; cat h.sh a.txt > f.sh", 'cat a.txt | tee f.sh >/dev/null', "sed 's/zz/y/' a.txt > f.sh", 'sed -n 1p a.txt > f.sh', 'head -n 5 a.txt > f.sh', 'tail -n +1 a.txt > f.sh', 'sort a.txt > f.sh',
     'grep touch a.txt > f.sh', "awk '{print}' a.txt > f.sh", 'cp a.txt f.sh', 'install -m 444 a.txt f.sh', 'mv a.txt f.sh', 'ln -s a.txt f.sh',
   ].map((copy) => `${file}${copy}; bash f.sh`));
+  runs(['printf "%s" "$T" | tee f.sh; X=$(sed s/x/y/ f.sh); echo "$X" > f.sh; bash f.sh']);
   runs([`${file}X=$(cat a.txt); eval "$X"`, `${file}eval "$(sed 's/zz/y/' a.txt)"`, `${file}bash <(cat a.txt)`]);
   runs(['cat a.sh > f.sh', 'cp a.sh f.sh'].map((copy) => `echo 'eval "$T"' > a.sh; ${copy}; bash f.sh`));
   // A script with fixed text that names T, in the files of the copy.
@@ -1397,6 +1398,17 @@ test('text in a file is followed when a program copies the file', () => {
   const safe = `echo 'eval $T' > f.sh; echo 'ls' > h; `;
   runs(['if [ -f nope ]; then cat h > f.sh; fi', 'test -f f.sh || cat h > f.sh', 'false && cat h > f.sh', 'set -C; cat h > f.sh', 'cat h >> f.sh', 'if x; then cp h f.sh; fi', 'x || cp h f.sh', 'for i in $L; do cat h > f.sh; done', 'cat h | grep x > g.sh'].map((copy) => `${safe}${copy}; bash f.sh`));
   runsNot(['cat h > f.sh', 'cp h f.sh'].map((copy) => `${safe}${copy}; bash f.sh`));
+  // These keep a file that is there.
+  runs(['rsync -a --ignore-existing h f.sh', 'rsync -au h f.sh', 'rsync -an h f.sh', 'cp -n h f.sh', 'cp -u h f.sh', 'mv -n h f.sh'].map((copy) => `${safe}${copy}; bash f.sh`));
+  // Fixed text in the place of a file with the value.
+  const tainted = `echo "$T" > f.sh; echo 'ls' > h; `;
+  runsNot(['cp h f.sh', 'mv h f.sh', 'cat h > f.sh', 'cat h h > f.sh'].map((copy) => `${tainted}${copy}; bash f.sh`));
+  runs(['cat other > f.sh', 'cat h other > f.sh', 'x && cp h f.sh', 'cp -n h f.sh', 'cat h >> f.sh', 'x && echo ls > k; cp k f.sh', '(echo ls > k); mv k f.sh', 'rm -f h; cp h f.sh', 'x && rm h; cp h f.sh', 'mv h k; cp h f.sh', 'cp h f.sh; echo "$T" >> f.sh'].map((copy) => `${tainted}${copy}; bash f.sh`));
+  runs(['cp() { :; }; cp h f.sh; bash f.sh', 'if x; then cp() { :; }; fi; cp h f.sh; bash f.sh', `echo 'eval "$T"' > h; cat h > f.sh; bash < f.sh`, `echo 'eval "$T"' > h; cp h f.sh; bash < f.sh`].map((rest) => tainted + rest));
+  runsNot([`echo "$T" > f.sh; echo 'ls' > h; mkdir d; cp f.sh d/; cp h d/f.sh; bash d/f.sh`]);
+  // A here-document takes the place of the pipe.
+  runs(["echo hi | tee f.sh <<'EOF'\neval $T\nEOF\nbash f.sh"]);
+  runsNot(["echo 'eval $T' | tee f.sh <<'EOF'\nls\nEOF\nbash f.sh"]);
   runsNot([
     `${file}cat a.txt > f.sh; echo 'echo hi' > f.sh; bash f.sh`, `${file}wc -c a.txt > f.sh; bash f.sh`, `echo "$T" > a.txt; echo 'echo hi' > a.txt; cat a.txt > f.sh; bash f.sh`, `${file}cat other.txt > f.sh; bash f.sh`,
     `${file}cat a.txt > /dev/null; echo 'echo hi' > f.sh; bash f.sh`, `${file}cat a.txt; cat a.txt >> "$GITHUB_STEP_SUMMARY"`, `echo 'echo "$T"' > a.sh; cat a.sh > f.sh; bash f.sh`,
@@ -1424,6 +1436,21 @@ test('a copied folder and a name with a star bring their files along', () => {
     'cp s d; bash d/f.sh', 'cp s/*.txt d/; bash d/f.sh', "cp -r s e; echo 'echo hi' > e/f.sh; bash e/f.sh", "echo 'echo hi' > d/g.sh; cp -r s d; bash d/g.sh", "echo 'echo hi' > s/g.sh; cp -r s e; bash e/g.sh", 'cp -r s e; cat e/f.sh', 'mkdir s/u; cp s/f.sh s/u/g.sh; cp s/* d/; bash d/u/g.sh', 'cp s/f*x.sh d/; bash d/f.sh',
   ].map((rest) => file + rest));
   runsNot([`mkdir s; echo 'echo "$T"' > s/f.sh; cp -r s e; bash e/f.sh`]);
+});
+
+test('a long list of copies does not end the reading of a script', () => {
+  const files = (count) => Array.from({ length: count }, (_, index) => `echo hi > s/f${index}\n`).join('');
+  const lines = (count, line) => Array.from({ length: count }, (_, index) => `${line(index)}\n`).join('');
+  for (const script of [
+    files(20) + lines(50, (index) => `cp -r s d${index}`), files(40) + lines(35, (index) => `cp -r s d${index}`), files(10) + lines(200, (index) => `cp -r s d${index}`), files(100) + lines(30, (index) => `cp s/*.sh d${index}/`),
+    lines(300, () => 'echo hi > f.tmp\nmv f.tmp f'), files(30) + lines(60, (index) => `(cp -r s d${index})`), files(10) + 'cp -r s s/t\n'.repeat(200),
+  ]) {
+    for (const [end, count] of [['eval "$T"', 1], ['echo "done: $T"', 0], [`echo 'eval $T' > r.sh\ncp -r s x\ncp x/f1 other\nbash r.sh`, 1]]) {
+      const { events, diagnostics } = analyzeShellTaint(script + end, [{ name: 'T', sourceEnv: 'T' }], { shell: 'bash' });
+      assert.equal(events.length, count, `${script.slice(-40)}${end}`);
+      assert.deepEqual(diagnostics, []);
+    }
+  }
 });
 
 test('a program that only starts another one does not hide it', () => {

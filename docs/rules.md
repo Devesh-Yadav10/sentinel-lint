@@ -281,15 +281,18 @@ untrusted text and is exported, as every `env` name is. A file that `.` or
 a fixed format of `%s` and `%b` counts as well.
 
 A file that gets the text of such a file is followed too, as with `cp`, `mv`, `cat`,
-`sed`, `head` or `grep`. After `cp f.sh dir/` the copy is `dir/f.sh`. `cp -r`, `mv` and
-`rsync -a` bring the files of a folder along, and a `*` in the name stands for every
-file that the script wrote there. A value that `sed` puts into a script counts as
+`sed`, `head` or `grep`. After `cp f.sh dir/` the copy is `dir/f.sh`, also with
+`cp -t dir f.sh` or `--target-directory=dir`. `cp -r`, `mv` and `rsync -a` bring the files
+of a folder along, and a `*` in the name of a file that one of them copies stands for
+every file that the script wrote there. Behind 500 such files the rest of the script is
+read without following more copies. A value that `sed` puts into a script counts as
 well, as in `sed -i "s|VERSION|$NAME|" deploy.sh; ./deploy.sh`. Programs that only
 start another one do not hide it: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and
 `find -exec`. The files that `xargs` or `find` put in place of `{}` are not known.
 
 The finding ends when the file is surely emptied before it runs, as in
-`: > file` or `: > "$file"`, or gets only fixed text. It stays when the redirection might be
+`: > file` or `: > "$file"`, or gets only fixed text, also from
+`cp safe.sh file`, `mv` or `cat safe.sh > file` when this script wrote `safe.sh`. It stays when the redirection might be
 skipped, when it appends, when noclobber can block `>` (also from `shell: bash -C {0}`
 or SHELLOPTS in env), after a `umask` that takes away the write permission, and
 when an earlier command can still write in the background. It comes back when a
@@ -371,7 +374,8 @@ not help (in a block a line break in the value ends the line), and
 neither does it when the text goes to a file, which another shell can run. Only
 `GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_STEP_SUMMARY` are known as files with data. A
 plain `%%NAME%%` is quiet, and so is `call echo %%NAME%%` with the same exception for
-files, while `call cmd /c echo %%NAME%%`
+files, because a real cmd.exe runs nothing there, while `call echo.%%NAME%%`, which starts
+a program for a path such as `\..\tool.cmd`, `call cmd /c echo %%NAME%%`
 and a block in a pipe, as in `(echo %%NAME%%) | tool`, are read again. Labels and
 remarks are skipped. A caret at the end of a remark does not join the next line.
 
