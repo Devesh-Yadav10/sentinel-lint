@@ -2445,6 +2445,33 @@ per file.
 A cluster without the setting is not reported. The default of the AWS provider is
 `true` since version 6, so with an older version write the setting down.
 
+## terraform/rds-global-cluster-unencrypted
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_rds_global_cluster` resources that explicitly set
+`storage_encrypted = false` (or `"false"`). An RDS global cluster with
+storage encryption explicitly disabled stores cluster data without
+encryption at rest.
+
+```hcl
+# finding
+resource "aws_rds_global_cluster" "global" {
+  storage_encrypted = false
+}
+
+# ok
+resource "aws_rds_global_cluster" "global" {
+  storage_encrypted = true
+}
+```
+
+Comments, strings and heredoc text are skipped. Only direct
+attributes of the resource are checked, and variables are not resolved.
+Findings are capped at 100 per file.
+
+A global cluster without the setting is not reported.
+
 ## terraform/kms-key-rotation-disabled
 
 Severity: `warning` | CWE: CWE-324 | Applies to: `**/*.tf`

@@ -419,6 +419,44 @@ test('caps Redshift encryption findings', async (t) => {
   assert.equal(byRule(result, REDSHIFT_ENCRYPTION_RULE_ID).length, 100);
 });
 
+const RDS_GLOBAL_CLUSTER_RULE_ID = 'terraform/rds-global-cluster-unencrypted';
+
+test('detects RDS global clusters with explicitly unencrypted storage', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_rds_global_cluster" "global" {
+  storage_encrypted = false
+}
+resource aws_rds_global_cluster text { storage_encrypted = "false" }
+`,
+  });
+
+  const findings = byRule(result, RDS_GLOBAL_CLUSTER_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /storage_encrypted/);
+});
+
+test('does not flag encrypted or unresolved RDS global cluster settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_rds_global_cluster" "encrypted" {
+  storage_encrypted = true
+}
+resource "aws_rds_global_cluster" "variable" {
+  storage_encrypted = var.encrypted
+}
+resource "aws_rds_global_cluster" "unset" {}
+# resource "aws_rds_global_cluster" "commented" { storage_encrypted = false }
+resource "aws_rds_cluster" "other" { storage_encrypted = false }
+data "aws_rds_global_cluster" "lookup" { storage_encrypted = false }
+module "global" { storage_encrypted = false }
+`,
+  });
+
+  assert.equal(byRule(result, RDS_GLOBAL_CLUSTER_RULE_ID).length, 0);
+});
+
 const DOCDB_RULE_ID = 'terraform/docdb-unencrypted-cluster';
 
 test('detects DocumentDB clusters with explicitly unencrypted storage', async (t) => {
