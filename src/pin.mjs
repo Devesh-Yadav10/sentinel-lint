@@ -12,6 +12,7 @@ import { COPY_LEFT, copyKey, heldCopies, knownLeftNotice, withCopies } from './b
 import { DEFAULT_CONFIG } from './config.mjs';
 import { scan } from './engine.mjs';
 import { applyEdits, byPosition, passesCheck, REASONS } from './fix.mjs';
+import { NEEDS_TAG } from './rules/actions.mjs';
 import { BUILTIN_RULES } from './rules/index.mjs';
 import { readWorkflow } from './rules/workflow-steps.mjs';
 import { lowerText, scalarNode, scalarOffset, visitEntries } from './rules/yaml-reader.mjs';
@@ -25,8 +26,6 @@ const OWNER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const REPOSITORY = /^(?!\.+$)[A-Za-z0-9._-]+$/;
 // No part starts with a dot and there is no "..", so a ref cannot change the address of a request.
 const REF = /^(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*(?:\/[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)*$/;
-// Its workflows look at the tag that they are called with, and fail without one.
-const NEEDS_TAG = /^slsa-framework\/slsa-github-generator\//i;
 
 const LEFT = Object.freeze({
   'no-ref': 'it names no tag, so there is nothing to look up',

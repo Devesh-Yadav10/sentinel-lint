@@ -4,6 +4,17 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Changed
+
+- A text report that fills more than one screen names equal findings once, with all of their places: critical and error findings by file and at the top, the others by rule. The fix of a rule stands below its first finding. No finding and no count is left out. Shorter reports, `--quiet`, the other formats, baselines and the exit codes stay the same.
+- The end of a long text report now says what to do for each place under "Fix these first", which moved below the counts by rule. It names one place of each rule before a second one of the same rule, and places in tests, examples and documentation after others of the same severity.
+- When a long report has only warnings, it names `sentinel-lint pin` if actions with a version tag are among them.
+- A long text report and the step summary of the GitHub Action list the actions of the owner of the scanned repository apart, no longer only those of the repository itself, and do not call them third-party. They are still findings.
+
+### Fixed
+
+- `supply-chain/git-url-dependency` no longer reports a git dependency with a full commit, as in `github:owner/repo#<40 characters>`, or a `file:` path to a folder inside the scanned folder. A baseline shows their entries as stale.
+
 ## [0.16.0] - 2026-12-27
 
 ### Added
