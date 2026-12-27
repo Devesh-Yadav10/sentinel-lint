@@ -17,6 +17,10 @@ rule that is unclear, fix the files, then run the exact recheck command printed
 at the end of the report until the verdict is `PASS`. See
 [configuration.md](configuration.md#reports-for-coding-agents) for the format.
 
+For `actions/unpinned-action`, `sentinel-lint pin . --format json` looks up the commits and
+`sentinel-lint pin . --write` writes them. It is the only command that uses the
+network. See [pinning actions](configuration.md#pinning-actions).
+
 ## Untrusted repositories: the MCP server
 
 A `.sentinelrc.json` in the scanned project can name plugins, and plugins are
@@ -34,6 +38,7 @@ the Model Context Protocol with hard rules instead:
 - every tool is read only; `preview_fix` prints the diff `--fix` would make
   and never writes. A secret on a changed line is inside the diff. Characters
   that a person cannot see are written out as `\u{200b}`
+- no tool uses the network, so `sentinel-lint pin` has no tool here
 - paths cannot leave the server root, also not through symbolic links
 - tool arguments are validated exactly, and an answer larger than 256 KiB is
   an explicit error instead of a silent cut

@@ -26,6 +26,8 @@ import { BASELINE_NAME, firstFindings, nextStep } from './reporters/overview.mjs
 import { formatOmissions, needsOverview } from './reporters/terminal.mjs';
 import { readRepositoryName } from './repository-name.mjs';
 import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
+import { ApiSettingsError, createLookup, readApiSettings } from './github-refs.mjs';
+import { formatPinJson, formatPinSummary, isPinComplete, planPins, scanUnpinned } from './pin.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
 import { loadBuiltinRules, RULE_COUNT } from './rules/index.mjs';
 import { meetsThreshold, SEVERITIES } from './rule-api.mjs';
@@ -35,7 +37,7 @@ import { isSameFile, writeTarget, writeWithoutLinks } from './write-target.mjs';
 
 export const EXIT_CODES = Object.freeze({ ok: 0, findings: 1, usage: 2, internal: 3, incomplete: 4 });
 
-const COMMANDS = new Set(['scan', 'rules', 'explain', 'init', 'mcp', 'help', 'version']);
+const COMMANDS = new Set(['scan', 'pin', 'rules', 'explain', 'init', 'mcp', 'help', 'version']);
 
 const HELP = `sentinel-lint ${VERSION}
 
@@ -43,6 +45,8 @@ Usage: sentinel-lint <command> [path] [options]
 
 Commands:
   scan [path]      Scan a repository or file (default command)
+  pin [path]       Show how to pin third-party actions to commits. The only command
+                   that uses the network: it asks api.github.com for the commits
   rules            List the security rules that are active
   explain <id>     Explain one rule as plain text, with its ignore comment
   mcp [path]       Serve read only scan tools over stdio (Model Context Protocol)
@@ -73,6 +77,12 @@ Scan options:
   --fix-dry-run          Print the changes --fix would make and write nothing
   --color / --no-color   Force ANSI colors on or off
 
+Pin options (also --format terminal or json, --config and --quiet):
+  --write                Change the files instead of printing a diff
+  --branches             Pin branches such as main too, not only tags
+                         GITHUB_TOKEN or GH_TOKEN raises the request limit.
+                         GITHUB_API_URL names a GitHub Enterprise server
+
 Init options:
   --force                Overwrite an existing ${CONFIG_FILE}
 
@@ -83,6 +93,7 @@ General:
 Exit codes: 0 clean, 1 findings at or above the threshold, 2 usage, config or baseline error, 3 internal error,
 4 scan incomplete: a file or rule could not be checked, so the result is not a pass.
 --fail-on off always exits 0 after a scan.
+pin: 0 nothing left to pin, 1 references that are not pinned, 4 some could not be looked up.
 `;
 
 export class UsageError extends Error {
@@ -115,6 +126,8 @@ const BOOLEAN_FLAGS = new Set([
   'force',
   'fix',
   'fix-dry-run',
+  'write',
+  'branches',
   'help',
   'version',
 ]);
@@ -156,6 +169,8 @@ export function parseArgv(argv) {
     force: false,
     fix: false,
     fixDryRun: false,
+    write: false,
+    branches: false,
     help: false,
     version: false,
   };
@@ -307,6 +322,17 @@ export function parseArgv(argv) {
   if (options.fixDryRun && options.format !== null && options.format !== 'terminal') {
     throw new UsageError('--fix-dry-run prints a diff, so it cannot be used with another format');
   }
+  if (options.command !== 'pin' && (options.write || options.branches)) {
+    throw new UsageError('--write and --branches are only valid for pin');
+  }
+  if (options.command === 'pin') {
+    if (options.output !== null || options.failOn !== null || options.maxFindings !== null) {
+      throw new UsageError('--output, --fail-on and --max-findings are not valid for pin');
+    }
+    if (options.format !== null && options.format !== 'terminal' && options.format !== 'json') {
+      throw new UsageError('pin prints a diff or, with --format json, a list. It has no other format');
+    }
+  }
   if (options.command !== 'init' && options.force) {
     throw new UsageError('--force is only valid for init');
   }
@@ -435,16 +461,17 @@ async function isFile(file) {
   }
 }
 
-async function commandScan(options, io) {
+/** The path to read, and the configuration that belongs to it. */
+async function openTarget(options, io) {
   const target = path.resolve(io.cwd, options.target ?? '.');
   let stat;
   try {
     stat = await fs.stat(target);
   } catch {
-    throw new UsageError(`scan path not found: ${options.target ?? '.'}`);
+    throw new UsageError(`${options.command} path not found: ${options.target ?? '.'}`);
   }
   if (!stat.isDirectory() && !stat.isFile()) {
-    throw new UsageError(`scan path is not a file or directory: ${options.target ?? '.'}`);
+    throw new UsageError(`${options.command} path is not a file or directory: ${options.target ?? '.'}`);
   }
 
   const configResult = await loadConfig({
@@ -453,6 +480,11 @@ async function commandScan(options, io) {
     ...(options.config === null ? {} : { configPath: options.config }),
   });
   writeWarnings(io, configResult.warnings);
+  return { target, stat, configResult };
+}
+
+async function commandScan(options, io) {
+  const { target, stat, configResult } = await openTarget(options, io);
 
   const config = {
     ...configResult.config,
@@ -605,6 +637,32 @@ async function commandScan(options, io) {
   return exitCodeFor(result, threshold);
 }
 
+/**
+ * Pin actions. A lookup that failed comes before findings in the exit code,
+ * unlike in a scan: the same command can do more when it runs again.
+ */
+async function commandPin(options, io) {
+  const { target, stat, configResult: { config } } = await openTarget(options, io);
+  if (!stat.isDirectory() && (await fs.lstat(target)).isSymbolicLink()) {
+    throw new UsageError('the pin path is a link to a file. Give the path of the real file instead');
+  }
+  const lookup = createLookup(readApiSettings(io.env), io.fetch);
+  const result = await scanUnpinned(target, config);
+  if (result.rules.length === 0) writeWarnings(io, ['actions/unpinned-action is off in the configuration, so there is nothing to pin']);
+  let plan = await planPins(result, lookup, { branches: options.branches, maxFileSize: config.maxFileSize });
+  if (options.write) plan = await applyFixes(await fs.realpath(stat.isDirectory() ? target : path.dirname(target)), plan);
+
+  const show = { write: options.write, quiet: options.quiet, host: lookup.host, stats: lookup.stats };
+  if (options.format === 'json') write(io.stdout, formatPinJson(plan, result, show));
+  else if (!options.write) write(io.stdout, formatFixDiff(plan.files));
+  write(io.stderr, formatPinSummary(plan, show));
+  if (!result.complete) write(io.stderr, incompleteNotice(result));
+
+  if (!isPinComplete(plan, result)) return EXIT_CODES.incomplete;
+  const isLeft = plan.skipped.length > 0 || (!options.write && plan.fixed.length > 0);
+  return isLeft ? EXIT_CODES.findings : EXIT_CODES.ok;
+}
+
 async function commandRules(options, io) {
   const target = path.resolve(io.cwd, options.target ?? '.');
   const configResult = await loadConfig({
@@ -744,6 +802,8 @@ async function commandInit(options, io) {
  * @param {NodeJS.WritableStream} [io.stdout]
  * @param {NodeJS.WritableStream} [io.stderr]
  * @param {string} [io.cwd]
+ * @param {Record<string, string | undefined>} [io.env] Only pin reads it, for the address and the token.
+ * @param {typeof fetch} [io.fetch] Only pin calls it.
  * @returns {Promise<number>} Exit code.
  */
 export async function run(argv, io = {}) {
@@ -752,6 +812,8 @@ export async function run(argv, io = {}) {
     stderr: io.stderr ?? process.stderr,
     stdin: io.stdin,
     cwd: io.cwd ?? process.cwd(),
+    env: io.env ?? process.env,
+    fetch: io.fetch ?? globalThis.fetch,
   };
 
   let options;
@@ -776,6 +838,7 @@ export async function run(argv, io = {}) {
 
   try {
     if (options.command === 'scan') return await commandScan(options, streams);
+    if (options.command === 'pin') return await commandPin(options, streams);
     if (options.command === 'rules') return await commandRules(options, streams);
     if (options.command === 'explain') return await commandExplain(options, streams);
     if (options.command === 'mcp') return await commandMcp(options, streams);
@@ -788,7 +851,8 @@ export async function run(argv, io = {}) {
       error instanceof PluginError ||
       error instanceof BaselineError ||
       error instanceof ExplainError ||
-      error instanceof ChangedError
+      error instanceof ChangedError ||
+      error instanceof ApiSettingsError
     ) {
       write(streams.stderr, `sentinel-lint: ${singleLine(error.message)}\n`);
       return EXIT_CODES.usage;
