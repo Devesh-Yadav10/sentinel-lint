@@ -20,7 +20,7 @@ const steps = (...uses) => HEAD + uses.map((use) => `      - uses: ${use}\n`).jo
 const REPOSITORIES = {
   'octo/build': { tags: { v4: commit(1), 'v4.1.0': commit(9), 'v4.2.2': commit(1), 'v4.2.1': commit(1), 'v4.2.2-rc.1': commit(1), v40: commit(7), 'v40.0.0': commit(7) } },
   'octo/annotated': {
-    tags: { v2: tagObject('a'), 'v2.0.0': tagObject('b'), 'v2.1.0': tagObject('c'), v3: tagObject('d'), 'v3.0.0': tagObject('d'), nested: tagObject('e'), tree: tagObject('f'), v5: commit(2), 'v5.1.0': tagObject('b') },
+    tags: { v2: tagObject('a'), 'v2.0.0': tagObject('b'), 'v2.1.0': tagObject('c'), v3: tagObject('d'), 'v3.0.0': tagObject('d'), nested: tagObject('e'), tree: tagObject('f'), v5: commit(2), 'v5.1.0': tagObject('b'), v6: tagObject('e'), 'v6.4.3': tagObject('a'), 'v6.4.4': tagObject('b') },
     objects: { a: commit(2), b: commit(8), c: commit(2), d: commit(3), e: tagObject('a'), f: { type: 'tree', sha: sha(5) } },
   },
   'octo/both': { tags: { v1: commit(4) }, heads: { v1: commit(5), main: commit(6), 'feature/x': commit(6) } },
@@ -112,6 +112,8 @@ test('tags lead to the right commit and to the most exact version with few reque
     ['octo/annotated@v3', sha(3), 'v3.0.0', 2],
     // The newest version is another commit, so it must not be named.
     ['octo/annotated@v5', sha(2), 'v5', 2],
+    // The tag v6 leads to the tag object of v6.4.3, as in gradle/actions.
+    ['octo/annotated@v6', sha(2), 'v6.4.3', 3],
     ['octo/annotated@nested', sha(2), 'nested', 3],
     ['octo/both@v1', sha(4), 'v1', 1],
   ];
@@ -242,7 +244,8 @@ test('a failed lookup changes nothing and is not a pass', async (t) => {
     [[200, { a: 1 }], /not a list of tags/],
     [[200, [{ ref: 'refs/tags/v4', object: { type: 'commit', sha: 'v4 # x' } }]], /without a commit id/],
     [[200, [{ ref: 'refs/tags/v4' }, null, 7]], /without a commit id/],
-    [[401, {}], /refused the token/],
+    [[401, {}], /api\.github\.com asks for a token\. Set GITHUB_TOKEN or GH_TOKEN$/m],
+    [[200, ' '.repeat(20 * 1024 * 1024 + 1)], /an answer that is too large/],
   ];
   const text = steps('octo/build@v4');
   const root = await makeTree(t, { [FILE]: text });
@@ -251,6 +254,8 @@ test('a failed lookup changes nothing and is not a pass', async (t) => {
     assert.equal(result.code, EXIT_CODES.incomplete);
     assert.match(result.stderr, reason);
   }
+  const refused = await runPin([], root, await fakeApi(t, () => [401, {}]), { GH_TOKEN: 'secret-value' });
+  assert.match(refused.stderr, /refused the token in GH_TOKEN\. Replace it or unset it/);
   const down = await runPin(['--write'], root, { fetch: () => Promise.reject(new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } })) });
   assert.equal(down.code, EXIT_CODES.incomplete);
   assert.match(down.stderr, /api\.github\.com could not be reached \(ENOTFOUND\)/);
@@ -258,6 +263,24 @@ test('a failed lookup changes nothing and is not a pass', async (t) => {
   assert.equal(tree.code, EXIT_CODES.incomplete);
   assert.match(tree.stderr, /does not lead to a commit/);
   assert.equal(await readFile(path.join(root, FILE), 'utf8'), text);
+});
+
+test('one network failure only ends its own lookup, two in a row end the run', async (t) => {
+  const text = steps('octo/a@v1', 'octo/build@v4', 'octo/c@v1', 'octo/d@v1', 'octo/e@v1');
+  const root = await makeTree(t, { [FILE]: text });
+  const api = await fakeApi(t);
+  const flaky = { fetch: async (url, init) => {
+    const { requests } = api;
+    if (url.pathname.includes('/build/')) return api.fetch(url, init);
+    requests.push({ url: String(url) });
+    throw new DOMException('timeout', 'TimeoutError');
+  } };
+  const result = await runPin(['--write', '--json'], root, flaky);
+  assert.equal(result.code, EXIT_CODES.incomplete);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.pinned.map(({ uses }) => uses), ['octo/build@v4']);
+  assert.deepEqual(report.left.map(({ code }) => code), ['lookup-failed', 'lookup-failed', 'not-looked-up', 'not-looked-up']);
+  assert.deepEqual([report.summary.requests, report.left[0].reason], [4, 'api.github.com could not be reached (TimeoutError)']);
 });
 
 test('the token goes to the API host only and is never printed', async (t) => {

@@ -242,9 +242,10 @@ sentinel-lint: would pin 1 place in 1 file, left 0, 1 request to api.github.com.
 ```
 
 Nothing else on the line changes, and Dependabot and Renovate can update this form.
-This is the **only command that uses the network**. It sends the owner, the
-repository and the ref of each action to `api.github.com` and nothing else. It
-works without a token, and `GITHUB_TOKEN` or `GH_TOKEN` raises the request limit.
+This is the **only command that uses the network**. It asks `api.github.com` about
+the owner, the repository and the ref of each action, and sends nothing else from
+your files. It works without a token, and `GITHUB_TOKEN` or `GH_TOKEN` raises the
+request limit.
 See [pinning actions](docs/configuration.md#pinning-actions) for branches, exit
 codes and what is left alone.
 

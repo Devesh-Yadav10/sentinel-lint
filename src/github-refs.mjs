@@ -11,6 +11,8 @@ import { compareText, singleLine } from './text.mjs';
 
 const DEFAULT_API = 'https://api.github.com';
 const TIMEOUT_MS = 30_000;
+// 1200 tags are half a megabyte.
+const MAX_ANSWER_BYTES = 20 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const MAX_NESTED_TAGS = 5;
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -74,6 +76,7 @@ export function createLookup(settings, fetchFn) {
   const { base, origin, host, token, tokenName } = settings;
   const tagLists = new Map();
   const stats = { requests: 0, stopped: null };
+  let hasFailed = false;
   const headers = {
     accept: 'application/vnd.github+json',
     'user-agent': 'sentinel-lint',
@@ -92,6 +95,17 @@ export function createLookup(settings, fetchFn) {
     );
   }
 
+  async function readBody(response) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body ?? []) {
+      size += chunk.length;
+      if (size > MAX_ANSWER_BYTES) throw new LookupError(`${host} gave an answer that is too large`);
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+
   /** The JSON of an answer, or null for "not found". */
   async function get(path) {
     let url = new URL(`${base}${path}`);
@@ -101,10 +115,15 @@ export function createLookup(settings, fetchFn) {
       let body = null;
       try {
         response = await fetchFn(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
-        if (response.status === 200) body = await response.text();
+        if (response.status === 200) body = await readBody(response);
         else await response.body?.cancel();
+        hasFailed = false;
       } catch (error) {
-        throw new LookupError(`${host} could not be reached (${singleLine(error.cause?.code ?? error.name)})`, true);
+        if (error instanceof LookupError) throw error;
+        // One failure can be chance. After two in a row the others would only wait as well.
+        const stop = hasFailed;
+        hasFailed = true;
+        throw new LookupError(`${host} could not be reached (${singleLine(error.cause?.code ?? error.name)})`, stop);
       }
       const { status } = response;
       if (status === 200) {
@@ -125,7 +144,9 @@ export function createLookup(settings, fetchFn) {
         url = next;
         continue;
       }
-      if (status === 401) throw new LookupError(`${host} refused the token in ${tokenName ?? 'the request'}. Replace it or unset it`, true);
+      if (status === 401) {
+        throw new LookupError(token === null ? `${host} asks for a token. Set GITHUB_TOKEN or GH_TOKEN` : `${host} refused the token in ${tokenName}. Replace it or unset it`, true);
+      }
       if (status === 429 || (status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after')))) {
         throw limitReached(response);
       }
@@ -140,14 +161,19 @@ export function createLookup(settings, fetchFn) {
     return { type: object.type, sha: object.sha };
   }
 
-  /** An annotated tag is an object of its own that leads to the commit. */
-  async function commitOf(repository, object) {
+  /**
+   * An annotated tag is an object of its own that leads to the commit, or to
+   * another tag. Gives every id on the way, the commit last.
+   */
+  async function idsOf(repository, object) {
     let current = object;
+    const ids = [current.sha];
     for (let depth = 0; current.type === 'tag' && depth < MAX_NESTED_TAGS; depth += 1) {
       current = readObject(await get(`/repos/${repository}/git/tags/${current.sha}`));
+      ids.push(current.sha);
     }
     if (current.type !== 'commit') throw new LookupError('the tag does not lead to a commit');
-    return current.sha;
+    return ids;
   }
 
   /** All tags that start with a text, or null when the repository is not there. */
@@ -166,18 +192,18 @@ export function createLookup(settings, fetchFn) {
   }
 
   /** The most exact version tag on the same commit, for example v4.2.2 for v4. */
-  async function exactVersion(repository, ref, tag, commit, tags) {
+  async function exactVersion(repository, ref, ids, tags) {
     if (!/(?:^|[^0-9.])\d+(?:\.\d+)?$/.test(ref)) return ref;
     const versions = [...tags]
       .map(([name, item]) => ({ name, item, version: versionBehind(name, ref) }))
       .filter(({ version }) => version !== null)
       .sort(newestFirst);
-    const same = versions.find(({ item }) => [commit, tag.sha].includes(item?.object?.sha));
+    const same = versions.find(({ item }) => ids.includes(item?.object?.sha));
     if (same !== undefined) return same.name;
     // Each annotated tag costs a request. The newest is nearly always the one.
     const annotated = versions.find(({ item }) => item?.object?.type === 'tag');
     if (annotated === undefined) return ref;
-    return (await commitOf(repository, readObject(annotated.item))) === commit ? annotated.name : ref;
+    return (await idsOf(repository, readObject(annotated.item))).at(-1) === ids.at(-1) ? annotated.name : ref;
   }
 
   async function find(repository, ref) {
@@ -185,13 +211,12 @@ export function createLookup(settings, fetchFn) {
     if (tags === null) return { missing: `${repository} was not found on ${host}${token === null ? ', or only a token can read it' : ', or the token cannot read it'}` };
     // GitHub takes the tag when a branch has the same name.
     if (tags.has(ref)) {
-      const tag = readObject(tags.get(ref));
-      const commit = await commitOf(repository, tag);
-      return { kind: 'tag', commit, version: await exactVersion(repository, ref, tag, commit, tags) };
+      const ids = await idsOf(repository, readObject(tags.get(ref)));
+      return { kind: 'tag', commit: ids.at(-1), version: await exactVersion(repository, ref, ids, tags) };
     }
     const branch = await get(`/repos/${repository}/git/ref/heads/${encodeRef(ref)}`);
     if (branch === null) return { missing: `${repository} has no tag or branch with this name` };
-    return { kind: 'branch', commit: await commitOf(repository, readObject(branch)), version: ref };
+    return { kind: 'branch', commit: (await idsOf(repository, readObject(branch))).at(-1), version: ref };
   }
 
   return {

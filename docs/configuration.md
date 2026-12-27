@@ -212,7 +212,9 @@ Plugins are never loaded.
 
 `pin` is the only command that uses the network. For each action it sends the
 owner, the repository and the ref to `https://api.github.com`, once per repository
-and ref. Names of private repositories in your workflows are sent there too.
+and ref. A branch takes a second request. So does an annotated tag, which is asked for
+by the id that the first answer gave. Nothing else from your files is sent, but names of
+private repositories in your workflows are sent there too.
 
 - `GITHUB_TOKEN`, or else `GH_TOKEN`, is used when it is set. It raises the limit of 60
   requests an hour and gives access to private repositories. It only goes to that
@@ -254,10 +256,12 @@ These places are listed with a reason and stay as they are:
 | 0 | nothing is left to pin |
 | 1 | references are not pinned: the diff would change them, or they were left |
 | 2 | wrong options or configuration |
+| 3 | internal error |
 | 4 | some could not be looked up, or a file could not be read |
 
 At the rate limit `pin` stops asking, keeps what it has found, says when to run it again and
-exits with 4. After `--write` the next run only asks for the rest. To check pins in CI,
+exits with 4. After `--write` the next run only asks for the rest. One request without an answer
+only leaves its own action, and a second one in a row stops the run. To check pins in CI,
 `sentinel-lint scan` does it without the network.
 
 `--format json` lists `pinned` with `file`, `line`, `column`, `uses`, `kind`, `commit` and

@@ -6,7 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
-- `sentinel-lint pin` looks up the commit behind the tag of each action that `actions/unpinned-action` reports and shows the change as a diff, as in `uses: owner/repo@<commit> # v4.2.2`. `--write` changes the files, `--branches` pins branches such as `main` too, and `--format json` gives a list for programs. It is the only command that uses the network: it sends owner, repository and ref to `api.github.com`, or to the server in `GITHUB_API_URL`. `GITHUB_TOKEN` or `GH_TOKEN` is optional. Scans stay offline.
+- `sentinel-lint pin` looks up the commit behind the tag of each action that `actions/unpinned-action` reports and shows the change as a diff, as in `uses: owner/repo@<commit> # v4.2.2`. `--write` changes the files, `--branches` pins branches such as `main` too, and `--format json` gives a list for programs. It is the only command that uses the network: it asks `api.github.com`, or the server in `GITHUB_API_URL`, about the owner, repository and ref of each action and sends nothing else from the files. `GITHUB_TOKEN` or `GH_TOKEN` is optional. Scans stay offline.
 
 ## [0.15.0] - 2026-12-27
 
