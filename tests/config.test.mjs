@@ -109,6 +109,16 @@ test('loadConfig returns defaults when no config file exists', async (t) => {
   assert.deepEqual(result.warnings, []);
 });
 
+test('loadConfig treats a file root as having no discovered config', async (t) => {
+  const root = await makeTempDir(t);
+  const file = path.join(root, 'policy.tf');
+  await writeFile(file, '# empty\n');
+  const result = await loadConfig({ root: file, cwd: root });
+  assert.equal(result.path, null);
+  assert.equal(result.config.failOn, 'warning');
+  assert.deepEqual(result.warnings, []);
+});
+
 test('loadConfig rejects a discovered config with a symbolic link loop', async (t) => {
   const root = await makeTempDir(t);
   const configPath = path.join(root, CONFIG_FILE);

@@ -279,7 +279,7 @@ export async function loadConfig(options = {}) {
       try {
         discovered = await fs.lstat(candidate);
       } catch (error) {
-        if (error.code === 'ENOENT') continue;
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue;
         throw new ConfigError(`could not resolve config file ${path.basename(candidate)}: ${error.code ?? error.message}`);
       }
       if (!discovered.isFile() && !discovered.isSymbolicLink()) continue;
