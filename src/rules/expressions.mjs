@@ -126,6 +126,9 @@ function inputName(path) {
   return typeof path[1] !== 'string' || path[1] === UNKNOWN || path[1] === INDEX ? ANY_INPUT : path[1];
 }
 
+/** Variables of the runner with text from outside: the name of a branch, and the file with the event. */
+export const RUNNER_TEXT = Object.freeze(['GITHUB_HEAD_REF', 'GITHUB_EVENT_PATH']);
+
 /** Env values visible at one level of a workflow, with the levels around it. */
 class EnvScope {
   constructor(parent = null, matrix = parent?.matrix) {
@@ -182,7 +185,15 @@ class EnvScope {
 
   /** Every variable that a script names, or all of them when it can read any. */
   sourcesIn(script) {
-    const text = script.replace(/\$\{\{.*?\}\}/gs, ' ');
+    // One long script can be asked for again for every command in it.
+    this.reads ??= new Map();
+    if (!this.reads.has(script)) this.reads.set(script, this.readSources(script));
+    return this.reads.get(script);
+  }
+
+  readSources(script) {
+    // The name in NAME=value is written there, not read.
+    const text = script.replace(/\$\{\{.*?\}\}/gs, ' ').replace(/(^|[\s"'`;&|(])[A-Za-z_]\w*=(?![=~])/g, '$1 ');
     if (/\$\{!|\bprintenv\b|(?:^|[\s;|&(`])env\b(?!:)|\bdeclare\s+-\w*[nx]/.test(text)) return [{ name: null, outsider: this.outsider, inputs: this.inputs, unknown: true }];
     const found = [];
     for (const name of new Set(text.match(/[A-Za-z_]\w*/g) ?? [])) {
@@ -190,6 +201,7 @@ class EnvScope {
       if (value === undefined || !value.spellings.includes(name)) continue;
       found.push({ name, ...joinSources([value, { ...NOTHING, unknown: this.isReplaceable(name.toLowerCase()) }]) });
     }
+    for (const name of RUNNER_TEXT) if (text.includes(name)) found.push({ name, outsider: true, inputs: NO_INPUTS, unknown: true });
     return found;
   }
 }

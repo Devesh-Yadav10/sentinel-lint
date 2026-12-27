@@ -307,3 +307,20 @@ test('an action from the checkout of a pull request is reported by the rule for 
   const found = result.findings.filter((finding) => finding.file === `${FLOW}a.yml` && finding.severity === 'critical');
   assert.ok(found.length > 0, JSON.stringify(result.findings.map(({ ruleId, severity }) => [ruleId, severity])));
 });
+
+test('a copy of a variable, the branch and the event count where text is written or run', async (t) => {
+  const DISPATCH = `${BY_HAND}\n  issue_comment:`;
+  const step = (env, script) => flow(DISPATCH, `      - env:\n${env}        run: |\n          ${script.replace(/\n/g, '\n          ')}\n`);
+  const outside = '          T: ${{ github.event.comment.body }}\n';
+  const input = '          A: ${{ inputs.text }}\n';
+  const env = async (script, more = outside) => (await severities(t, { [`${FLOW}a.yml`]: step(more, script) }, ENV_FILE)).join();
+  assert.equal(await env('X="$T"\necho "K=${{ inputs.text }}$X" >> "$GITHUB_ENV"'), 'critical');
+  assert.equal(await env('read -r X <<< "$T"\necho "K=${{ inputs.text }}$X" >> "$GITHUB_ENV"'), 'critical');
+  assert.equal(await env('echo "$T"\necho "K=${{ inputs.text }}" >> "$GITHUB_ENV"'), 'warning');
+  // The name in front of the sign is written, not read.
+  assert.equal(await env('echo "T=${{ inputs.text }}" >> "$GITHUB_ENV"'), 'warning');
+  const run = async (script) => [...new Set(await severities(t, { [`${FLOW}a.yml`]: step(input, script) }, DATAFLOW))].join();
+  assert.equal(await run('eval "$A $GITHUB_HEAD_REF"'), 'error');
+  assert.equal(await run('B=$(jq -r .comment.body "$GITHUB_EVENT_PATH"); eval "$A $B"'), 'error');
+  assert.equal(await run('eval "$A"'), 'warning');
+});

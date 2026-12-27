@@ -152,7 +152,7 @@ export async function reportFolder(target) {
  * @param {string[]} [options.exclude] Extra ignore globs.
  * @param {string[]} [options.skipDirs] Extra directory names to skip.
  * @param {boolean} [options.pinned] Refuse the root and every file that a link leads elsewhere.
- * @returns {Promise<{root: string, files: object[], diagnostics: object[], stats: object, workflowsRead: boolean}>}
+ * @returns {Promise<{root: string, files: object[], diagnostics: object[], stats: object, workflowsRead: boolean, unscanned: {relative: string, absolute: string, isDirectory: boolean}[]}>}
  */
 export async function walkRepository(root, options = {}) {
   const requested = path.resolve(root);
@@ -193,8 +193,11 @@ export async function walkRepository(root, options = {}) {
 
   // False when a workflow of the repository can be missing from the files.
   let workflowsRead = true;
-  function leftOut(relative) {
+  // Everything that was left out, for the search of scripts that start one.
+  const unscanned = [];
+  function leftOut(relative, absolute, isDirectory = false) {
     if (WORKFLOW_PATH.test(relative)) workflowsRead = false;
+    unscanned.push({ relative, absolute, isDirectory });
   }
 
   /**
@@ -263,7 +266,7 @@ export async function walkRepository(root, options = {}) {
     if (isIncluded(relative)) await load(relative, location, resolvedTarget);
     else stats.ignoredSkipped = 1;
     stats.filesScanned = files.length;
-    return { root: resolvedRoot, rootType: 'file', files, diagnostics, stats, workflowsRead: false };
+    return { root: resolvedRoot, rootType: 'file', files, diagnostics, stats, workflowsRead: false, unscanned: [] };
   }
 
   const resolvedRoot = await reportRoot(resolvedTarget, true);
@@ -334,7 +337,7 @@ export async function walkRepository(root, options = {}) {
 
       if (entry.isSymbolicLink()) {
         stats.symlinkSkipped += 1;
-        leftOut(relative);
+        if (WORKFLOW_PATH.test(relative)) workflowsRead = false;
         if (securitySurface(relative) !== null && isIncluded(relative)) links.push({ relative, absolute });
         continue;
       }
@@ -344,9 +347,10 @@ export async function walkRepository(root, options = {}) {
         const skipped = belowGithub ? GITHUB_SKIP_DIRS.has(entry.name) || extraSkipDirs.has(entry.name) : skipDirs.has(entry.name) && !limited;
         if (skipped || matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow)) {
           stats.ignoredSkipped += 1;
-          leftOut(relative);
+          if (!dockerfilesOnly) leftOut(relative, absolute, true);
           continue;
         }
+        if (limited && !dockerfilesOnly) leftOut(relative, absolute, true);
         const next = { directory: absolute, depth: depth + 1, dockerfilesOnly: dockerfilesOnly || limited };
         // Build folders come last, so large output cannot use up the entry limit first.
         if (limited && !dockerfilesOnly) stack.unshift(next);
@@ -360,7 +364,7 @@ export async function walkRepository(root, options = {}) {
       stats.filesVisited += 1;
       if (!isIncluded(relative)) {
         stats.ignoredSkipped += 1;
-        leftOut(relative);
+        if (!dockerfilesOnly) leftOut(relative, absolute);
         continue;
       }
       candidates.push({ relative, absolute, first: securitySurface(relative) !== null || POLICY_FILE.test(relative) });
@@ -377,7 +381,7 @@ export async function walkRepository(root, options = {}) {
       break;
     }
     if (await load(candidates[index].relative, candidates[index].absolute)) budget -= 1;
-    else leftOut(candidates[index].relative);
+    else leftOut(candidates[index].relative, candidates[index].absolute);
   }
 
   if (links.length > 0) {
@@ -406,5 +410,5 @@ export async function walkRepository(root, options = {}) {
   files.sort((left, right) => compareStrings(left.path, right.path));
   stats.filesScanned = files.length;
 
-  return { root: resolvedRoot, rootType: 'directory', files, diagnostics, stats, workflowsRead };
+  return { root: resolvedRoot, rootType: 'directory', files, diagnostics, stats, workflowsRead, unscanned };
 }

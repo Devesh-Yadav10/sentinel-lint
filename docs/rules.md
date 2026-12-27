@@ -55,7 +55,13 @@ Everything else is not known, and the severity of the rule stays:
 - A script or workflow here can start the workflow with inputs: `gh workflow run`,
   the REST API, `createWorkflowDispatch` or an action made for it. When the name
   of the workflow is not fixed there, that counts for all of them. Fixed inputs
-  and a start without inputs do not count.
+  and a start without inputs do not count, as long as the whole command is easy to
+  read. One inside a quoted text or a list of words always counts, because other
+  code can add to it.
+- Such a script is in a place without findings: a folder such as `build`, `dist`,
+  `target`, `vendor`, `coverage` or `out`, a path that is excluded, or a file that is
+  too large. These files are searched for this one thing. Up to 50,000 files and
+  folders and 64 MB of text are searched, and beyond that nothing is known.
 - A workflow was not read, because it is excluded, too large, a link or not valid
   YAML, or because the scan is of one file or folder only. So was a local action
   that a workflow uses, for example one from another checkout.
@@ -63,9 +69,12 @@ Everything else is not known, and the severity of the rule stays:
   repositories use, or a reusable workflow or action that nothing here calls with
   `./`.
 
-Two things are not looked at. Another repository can call a reusable workflow that
+Three things are not looked at. Another repository can call a reusable workflow that
 is also called here, and it can start a workflow here with a token. The scanner
-only sees this one.
+only sees this one. A program that is installed or downloaded can start a workflow
+as well, also one in `node_modules` or another folder of a tool. And a script that
+puts the command together from single words, or keeps it in a text or Markdown file,
+is not recognized.
 
 With `--fail-on error`, or `fail-on: high` in the GitHub Action, a warning does
 not fail the build. To give every finding of a rule the same severity again, name

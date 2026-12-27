@@ -9,7 +9,7 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
-import { describeExpression, findExpressions, isFixedPath, joinSources, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
+import { RUNNER_TEXT, describeExpression, findExpressions, isFixedPath, joinSources, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
 import { judgeScript, judgeSource } from './input-sources.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
@@ -297,7 +297,8 @@ const expressionDataflow = defineRule({
           placesOf.set(readKey, new Map(events.map((event) => [event.start, event.sourceEnv])));
         }
         const places = placesOf.get(readKey);
-        return places.get(starts.find((start) => places.has(start)));
+        // Those of the runner have no finding of their own, so any place counts.
+        return places.get(starts.find((start) => places.has(start))) ?? [...places.values()].find((name) => RUNNER_TEXT.includes(name));
       });
       if (analyzed.has(key)) {
         // The values can still come from somewhere else in this job.
@@ -1211,6 +1212,12 @@ const missingPermissions = defineRule({
 const GITHUB_FILE_TARGET_RE =
   /\$\{?(?:env:)?GITHUB_(ENV|PATH)\b|%GITHUB_(ENV|PATH)%|\$\{\{\s*github\s*(?:\.\s*(env|path)|\[\s*'(env|path)'\s*\])\s*\}\}/i;
 
+/** True when a command reads a variable that the script itself sets, so any other can be in it. */
+function readsCopies(command, node) {
+  node.assigned ??= new Set([...node.value.matchAll(/(?:^|[\s;&|(:])([A-Za-z_]\w*)\+?=|\b(?:read|for|mapfile|readarray)\b[^\n;]*/g)].flatMap(([all, name]) => (name === undefined ? all.match(/\w+/g) : [name])));
+  return [...command.matchAll(/\$\{?(?:env:)?([A-Za-z_]\w*)/g)].some(([, name]) => node.assigned.has(name));
+}
+
 const envFileInjection = defineRule({
   id: 'actions/env-file-injection',
   title: 'Untrusted GitHub context is written to GITHUB_ENV or GITHUB_PATH',
@@ -1251,7 +1258,7 @@ const envFileInjection = defineRule({
         for (let index = cursor; index < untrusted.length && untrusted[index].start < unit.end; index += 1) written.push(untrusted[index].described);
         addInjection(ctx, model, findings, seen, scalarOffset(node, found.start),
           `Untrusted expression "\${{ ${snippet} }}" is written to GITHUB_${name}. Runner command files must never receive pull request or issue controlled text.`,
-          () => judgeScript(ctx, joinSources(written), scope, unit.text));
+          () => judgeScript(ctx, joinSources(written), scope, readsCopies(unit.text, node) ? node.value : unit.text));
       }
     }
     return findings;
