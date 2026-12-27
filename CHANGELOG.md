@@ -4,6 +4,25 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-27
+
+### Added
+
+- New rule `terraform/neptune-unencrypted-cluster` reports a Neptune cluster with `storage_encrypted = false`. Contributed by [@om-kulkarni1281](https://github.com/om-kulkarni1281) in [#239](https://github.com/draarivpatel-ui/sentinel-lint/pull/239).
+
+### Changed
+
+- A text report that fills more than one screen names equal findings once, with all of their places: critical and error findings by file and at the top, the others by rule. The fix of a rule stands below its first finding. No finding and no count is left out. Shorter reports, `--quiet`, the other formats, baselines and the exit codes stay the same.
+- The end of a long text report now says what to do for each place under "Fix these first", which moved below the counts by rule. It names one place of each rule before a second one of the same rule, and places in tests, examples and documentation after others of the same severity.
+- When a long report has only warnings, it names `sentinel-lint pin` if actions with a version tag are among them.
+- A long text report and the step summary of the GitHub Action list the actions of the owner of the scanned repository apart, no longer only those of the repository itself, and do not call them third-party. They are still findings.
+
+### Fixed
+
+- `supply-chain/git-url-dependency` no longer reports a git dependency with a full commit, as in `github:owner/repo#<40 characters>`, or a `file:` path to a folder inside the scanned folder whose `package.json` the scan has read.
+- `repo/dangerous-html-sink` no longer reports `props.dangerouslySetInnerHTML` in a comparison, as in `props.dangerouslySetInnerHTML != null`, and as the whole condition of an `if`. Every other use is still reported.
+- A baseline shows the entries of findings that are gone as stale. No finding has a new message.
+
 ## [0.16.0] - 2026-12-27
 
 ### Added
@@ -423,7 +442,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.1...v0.14.2

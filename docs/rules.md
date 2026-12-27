@@ -1659,8 +1659,11 @@ comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored whe
 the entire value is fixed: a single string literal, a template literal without
 interpolation, fixed strings joined with `+`, or `null`, with brackets around
 the value or a joined piece allowed. One variable among the joined pieces and
-interpolated templates are still reported. Use `textContent`, an escaping
-template engine or a maintained sanitizer.
+interpolated templates are still reported. `props.dangerouslySetInnerHTML` and its
+`__html` are ignored in a comparison with `==`, `!=`, `===` or `!==`, also behind
+`typeof`, and as the whole condition in `if (props.dangerouslySetInnerHTML)`. Every
+other use is reported. Use `textContent`, an escaping template engine or a
+maintained sanitizer.
 
 ## repo/child-process-injection
 
@@ -2065,6 +2068,19 @@ Flags entries in `dependencies`, `devDependencies`, `optionalDependencies` and
 repository shorthand such as `owner/repo`, `github:owner/repo` or `gist:<id>`
 instead of a registry semver version.
 
+Two forms are accepted, because a tag or branch that moves cannot change them:
+
+- a git address that ends in a full 40 character commit: `owner/repo#<commit>`,
+  also with `github:`, `gitlab:` or `bitbucket:` before it or as an `https://` or
+  `git@` address of one of the three, `git+https://`, `git+ssh://` and `ssh://`.
+  A tag, a branch, a `semver:` range and a short commit are reported, also a commit
+  in capital letters or behind `commit=`, which npm reads as the name of a branch,
+  and so is every address without encryption
+- a folder inside the scanned folder whose `package.json` this scan has read, as in
+  `file:../lib`. A path that leaves the scanned folder, a folder that is not
+  scanned, such as `node_modules`, `vendor`, `dist` or an excluded one, a path
+  through a link, an absolute path and an archive such as `lib.tgz` are reported
+
 ```json
 {
   "dependencies": {
@@ -2073,6 +2089,8 @@ instead of a registry semver version.
     "bad-gist": "gist:11081aaa281",
     "bad-http": "http://example.com/pkg.tgz",
     "bad-shorthand": "example/pkg",
+    "good-commit": "github:example/pkg#0123456789abcdef0123456789abcdef01234567",
+    "good-folder": "file:./packages/lib",
     "good-semver": "^1.4.2",
     "good-workspace": "workspace:*"
   }

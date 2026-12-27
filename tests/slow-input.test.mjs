@@ -233,3 +233,13 @@ test('ordinary use of aliases stays far below the limits', async (t) => {
   const result = await scanTree(t, { [W]: `${env}${steps}${JOBS}${jobs}` });
   assert.equal(result.complete, true);
 });
+
+test('stays fast: very long local paths', async (t) => {
+  const manifest = JSON.stringify({ dependencies: { a: `file:${'../'.repeat(330_000)}` } });
+  const files = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name) => [`${name}/package.json`, manifest]));
+  const start = process.cpuUsage();
+  const result = await scanTree(t, files);
+  const { user } = process.cpuUsage(start);
+  assert.equal(result.findings.filter((finding) => finding.ruleId === 'supply-chain/git-url-dependency').length, 6);
+  assert.ok(user / 1000 < LIMIT_MS, `${user / 1000} ms`);
+});
