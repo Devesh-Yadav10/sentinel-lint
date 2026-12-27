@@ -451,6 +451,14 @@ resource "aws_rds_global_cluster" "unset" {}
 resource "aws_rds_cluster" "other" { storage_encrypted = false }
 data "aws_rds_global_cluster" "lookup" { storage_encrypted = false }
 module "global" { storage_encrypted = false }
+resource "aws_rds_global_cluster" "string" {
+  database_name = "storage_encrypted = false"
+}
+resource "aws_rds_global_cluster" "heredoc" {
+  database_name = <<-EOT
+    storage_encrypted = false
+  EOT
+}
 `,
   });
 

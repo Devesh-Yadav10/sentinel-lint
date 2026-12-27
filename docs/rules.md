@@ -2470,7 +2470,10 @@ Comments, strings and heredoc text are skipped. Only direct
 attributes of the resource are checked, and variables are not resolved.
 Findings are capped at 100 per file.
 
-A global cluster without the setting is not reported.
+A new global cluster without the setting is not encrypted either, because the
+default is `false`. This rule does not report that, so write the setting down
+there. A global cluster made from an existing one with `source_db_cluster_identifier`
+takes over the encryption of that source cluster, so encrypt the source instead.
 
 ## terraform/kms-key-rotation-disabled
 
