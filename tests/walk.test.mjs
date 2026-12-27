@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { symlink } from 'node:fs/promises';
+import fs, { symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { walkRepository } from '../src/walk.mjs';
 import { makeTree } from './helpers.mjs';
@@ -188,4 +188,59 @@ test('stats count directories and visited files', async (t) => {
   assert.ok(walked.stats.directoriesVisited >= 2);
   assert.equal(walked.stats.filesVisited, 2);
   assert.equal(walked.stats.filesScanned, 2);
+});
+
+/** Calls of a file system function that run at the same time, each answered later than the one after it. More than `most` fail. */
+function slowDown(t, name, most = Infinity) {
+  const original = fs[name];
+  const seen = { now: 0, most: 0, calls: 0 };
+  t.mock.method(fs, name, async (...args) => {
+    seen.calls += 1;
+    if (seen.now >= most) throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+    seen.now += 1;
+    seen.most = Math.max(seen.most, seen.now);
+    await new Promise((resolve) => { setTimeout(resolve, 40 - (seen.calls % 32)); });
+    try {
+      return await original(...args);
+    } finally {
+      seen.now -= 1;
+    }
+  });
+  return seen;
+}
+
+test('files and folders are read at the same time and used in order', async (t) => {
+  const names = Array.from({ length: 100 }, (_, index) => `d${index % 20}/f${String(index).padStart(3, '0')}.txt`);
+  const root = await makeTree(t, { ...Object.fromEntries(names.map((name) => [name, `${name}\n`])), 'd3/large.txt': 'x'.repeat(1_100_000), 'd4/image.bin': Buffer.from([1, 0, 0, 0, 2, 0, 0, 0]) });
+  const plain = await walkRepository(root, { maxFileSize: 2_000_000 });
+  const reads = slowDown(t, 'readFile');
+  const lists = slowDown(t, 'readdir');
+  const walked = await walkRepository(root, { maxFileSize: 2_000_000 });
+  assert.deepEqual(walked, plain);
+  assert.deepEqual(walked.files.map((file) => file.path), [...names, 'd3/large.txt'].sort());
+  assert.ok(walked.files.every((file) => file.name === 'large.txt' || file.text === `${file.path}\n`));
+  assert.ok(reads.most > 8 && reads.most <= 33, `${reads.most} files at the same time`);
+  assert.ok(lists.most > 8 && lists.most <= 32, `${lists.most} folders at the same time`);
+  assert.equal(reads.now + lists.now, 0);
+});
+
+test('a file limit starts no read that it does not need, and none is left behind', async (t) => {
+  const root = await makeTree(t, Object.fromEntries(Array.from({ length: 50 }, (_, index) => [`f${index}.txt`, 'text\n'])));
+  const reads = slowDown(t, 'readFile');
+  assert.equal((await walkRepository(root, { maxFiles: 3 })).files.length, 3);
+  assert.equal(reads.calls, 3);
+  const walked = await walkRepository(root, { maxText: 12 });
+  assert.equal(walked.files.length, 2);
+  assert.equal(walked.diagnostics[0].code, 'text-limit');
+  assert.equal(reads.now, 0);
+});
+
+test('a low limit for open files leaves nothing out', async (t) => {
+  const root = await makeTree(t, Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`d${index % 30}/f${index}.txt`, (index % 20 === 0 ? 'x'.repeat(300_000) : `${index}\n`)])));
+  const plain = await walkRepository(root);
+  const reads = slowDown(t, 'readFile', 3);
+  const lists = slowDown(t, 'readdir', 3);
+  assert.deepEqual(await walkRepository(root), plain);
+  assert.equal(plain.files.length, 60);
+  assert.ok(reads.calls > 60 && lists.calls > 31, 'some calls have failed and were made again');
 });
