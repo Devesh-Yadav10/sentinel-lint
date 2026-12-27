@@ -4,6 +4,15 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Fixed
+
+- `actions/pull-request-target-checkout` now reports a privileged workflow that checks out a literal `refs/pull/.../head` or `refs/pull/.../merge` ref. Refs with expressions were already covered.
+- `container/remote-add` recognizes `--checksum` only before the source and destination. A download is no longer treated as verified when `--checksum` is its destination.
+- `mcp/unpinned-npx-package` requires an exact version for registry packages. Version ranges, partial versions and mutable tags are reported; local paths and URL dependencies keep their existing behavior.
+- `mcp/insecure-remote-url` treats the whole IPv4 loopback range and IPv4-mapped IPv6 loopback addresses as local. `0.0.0.0` remains exempt.
+- A configuration file that exists but cannot be inspected now stops an automatically configured scan with exit code 2 instead of silently using defaults. `sentinel-lint rules <file>` and a programmatic config root that names a file now work.
+- SARIF fingerprints for `mcp/invalid-config` stay the same when the same invalid JSON moves to another line.
+
 ## [0.17.0] - 2026-12-27
 
 ### Added
