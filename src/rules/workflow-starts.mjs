@@ -14,7 +14,7 @@ import { readYaml, scalarNode, scalarOffset } from './yaml-reader.mjs';
 // Text for people. Everything else can be a script.
 const DOCUMENT_RE = /\.(?:md|mdx|markdown|txt|rst|adoc|html?|css|svg)$/i;
 const YAML_RE = /\.ya?ml$/i;
-const START_RE = /\bgh\s+workflow\s+["']?\$|(?:\bgh(?:\.exe)?\b["'\s,\\]{1,20}(?:(?:-R|--repo)["'\s,=]{0,20}[^\s"',]{1,200}["'\s,\\]{1,20})?)?\bworkflow\b['"\s,\\]{1,20}run\b(?!-)|\/dispatches\b|["'`]dispatches["'`]|create_?workflow_?dispatch\w*|create_?dispatch\s*\(|\bworkflow_?dispatch\s*\(|\bdispatches\s*\(|getWorkflow\([^()]*\)\s*\.dispatch\s*\(/gi;
+const START_RE = /\bgh\s+workflow\s+["']?\$|(?:\bgh(?:\.exe)?\b["'\s,\\]{1,20}(?:(?:-R|--repo)["'\s,=]{0,20}[^\s"',]{1,200}["'\s,\\]{1,20})?)?\bworkflow\b['"\s,\\]{1,20}run\b(?!-)|\/dispatches\b|(?<!\bSymbol\()["'`]dispatches["'`]|create_?workflow_?dispatch\w*|create_?dispatch\s*\(|\bworkflow_?dispatch\s*\(|\bdispatches\s*\(|getWorkflow\([^()]*\)\s*\.dispatch\s*\(/gi;
 // Behind "workflow run", an input or a file with a workflow.
 const IS_COMMAND_RE = /^(?:[^\n]|\\\n)*?\s["']?-{1,2}(?:[fF]\b|field\b|raw-field\b|json\b)|^['"\s,\\]*[\w.-]+\.ya?ml\b/;
 // What a shell or another language puts something else in place of.
@@ -257,7 +257,7 @@ function startsIn(given, isWhole = true) {
       const before = isLongLine(text, match.index, 300) ? '"' : lineBefore(text, match.index, 300);
       const end = match.index + matched.length;
       // Without "gh" in front, it can be a sentence.
-      if (!/^gh\b/i.test(matched) && !/['",]/.test(matched) && !IS_COMMAND_RE.test(text.slice(end, end + 500)) && !/(?:[$%]\{?\w+[}%]?["']?\s+|=\s*\(?\s*["']?|\balias\b.*)$/.test(before)) continue;
+      if (!/^gh\b/i.test(matched) && !/['"]/.test(matched) && !IS_COMMAND_RE.test(text.slice(end, end + 500)) && !/(?:[$%]\{?\w+[}%]?["']?\s+|=\s*\(?\s*["']?|\balias\b.*)$/.test(before)) continue;
       found = readGh(withoutKnown(text.slice(end, end + 2 * MAX_CALL)), 0, matched, before);
       if (found === undefined && !isWhole) found = { name: null };
     } else found = readCall(text, match.index, matched);
