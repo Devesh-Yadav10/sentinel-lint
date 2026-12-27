@@ -2065,6 +2065,16 @@ Flags entries in `dependencies`, `devDependencies`, `optionalDependencies` and
 repository shorthand such as `owner/repo`, `github:owner/repo` or `gist:<id>`
 instead of a registry semver version.
 
+Two forms are accepted, because nothing outside the repository can change them:
+
+- a git source that ends in a full 40 character commit, as in
+  `github:owner/repo#<commit>` or `git+https://host/owner/repo.git#<commit>`. A
+  tag, a branch, a `semver:` range and a short commit are reported, and so is
+  every address without encryption
+- a folder inside the scanned folder, as in `file:../lib`. A path that leaves it,
+  an absolute path and an archive such as `lib.tgz` are reported. A link in the
+  path is not followed
+
 ```json
 {
   "dependencies": {
@@ -2073,6 +2083,8 @@ instead of a registry semver version.
     "bad-gist": "gist:11081aaa281",
     "bad-http": "http://example.com/pkg.tgz",
     "bad-shorthand": "example/pkg",
+    "good-commit": "github:example/pkg#0123456789abcdef0123456789abcdef01234567",
+    "good-folder": "file:./packages/lib",
     "good-semver": "^1.4.2",
     "good-workspace": "workspace:*"
   }

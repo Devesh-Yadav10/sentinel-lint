@@ -5,6 +5,7 @@
  * directly at the offending value.
  */
 
+import path from 'node:path';
 import { defineRule } from '../rule-api.mjs';
 import {
   JsonDocumentError,
@@ -137,6 +138,28 @@ function classifyUnpinnedSource(spec) {
   return null;
 }
 
+/** True when a full commit names the code, so that a branch or tag that moves cannot change it. */
+function isPinnedToCommit(spec) {
+  const [source, commit, ...rest] = spec.split('#');
+  if (rest.length > 0 || !/^(?:commit=)?[0-9a-f]{40}$/i.test(commit ?? '')) return false;
+  // Behind any other https address is an archive, and its "#..." is no commit.
+  return /^(?:git\+https:\/\/|git\+ssh:\/\/|ssh:\/\/|git@)\S+$/i.test(source)
+    || /^https:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/[\w.-]+\/[\w.-]+$/i.test(source)
+    || /^(?:(?:github|gitlab|bitbucket):)?[\w.-]+\/[\w.-]+$/i.test(source);
+}
+
+/**
+ * True for a folder inside the scanned repository, whose code is reviewed like
+ * the rest. An archive is not readable, and other forms of the path are not
+ * resolved here.
+ */
+function isOwnFolder(spec, manifestPath) {
+  const folder = spec.replace(/^file:/i, '');
+  if (!/^(?!\/)[\w@.+ /-]+$/.test(folder) || /\.(?:tgz|tar|tar\.\w+)$/i.test(folder)) return false;
+  const target = path.posix.join(path.posix.dirname(manifestPath), folder);
+  return target !== '..' && !target.startsWith('../');
+}
+
 export const gitUrlDependencyRule = defineRule({
   id: 'supply-chain/git-url-dependency',
   title: 'Package dependency uses an unpinned git, HTTP, file, or repository shorthand source',
@@ -163,7 +186,8 @@ export const gitUrlDependencyRule = defineRule({
       for (const entry of getEntries(sectionEntry.value)) {
         const spec = stringValue(entry.value);
         const sourceKind = classifyUnpinnedSource(spec);
-        if (sourceKind === null) continue;
+        if (sourceKind === null || isPinnedToCommit(spec.trim())) continue;
+        if (sourceKind === 'local file path' && isOwnFolder(spec.trim(), ctx.path)) continue;
         if (findings.length >= MAX_FINDINGS_PER_FILE) {
           reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
           return findings;

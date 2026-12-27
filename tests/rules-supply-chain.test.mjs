@@ -103,8 +103,8 @@ test('supply-chain/git-url-dependency flags git URLs, HTTP tarballs, file paths,
     '    "from-gist": "gist:11081aaa281"',
     '  },',
     '  "devDependencies": {',
-    '    "local-lib": "file:../local-lib",',
-    '    "relative-lib": "../relative-lib"',
+    '    "local-lib": "file:../../../local-lib",',
+    '    "relative-lib": "../../../relative-lib"',
     '  },',
     '  "optionalDependencies": {',
     '    "opt-shorthand": "example-org/opt-pkg#v1.2.3"',
@@ -159,6 +159,56 @@ test('supply-chain/git-url-dependency ignores semver ranges and workspace protoc
 
   const result = await scanTree(t, { 'package.json': `${pkg}\n` });
   assert.equal(byRule(result, 'supply-chain/git-url-dependency').length, 0);
+});
+
+test('supply-chain/git-url-dependency accepts a full commit and a folder of the same repository, and nothing near them', async (t) => {
+  const commit = '0123456789abcdef0123456789abcdef01234567';
+  const reported = async (specs) => {
+    const dependencies = Object.fromEntries(specs.map((spec, index) => [`d${index}`, spec]));
+    const result = await scanTree(t, { 'apps/web/package.json': `${JSON.stringify({ dependencies }, null, 2)}\n` });
+    return byRule(result, 'supply-chain/git-url-dependency').map((finding) => specs[finding.line - 3]);
+  };
+  assert.deepEqual(await reported([
+    `git+https://git.example.com/a/b.git#${commit}`,
+    `git+ssh://git@github.com/a/b.git#${commit}`,
+    `git@github.com:a/b.git#${commit}`,
+    `https://github.com/a/b.git#${commit}`,
+    `https://github.com/a/b.git#commit=${commit}`,
+    `github:a/b#${commit}`,
+    `a/b#${commit}`,
+    'file:../../packages/lib',
+    'file:lib',
+    './lib',
+    '../../dist/@scope/lib',
+  ]), []);
+  const kept = [
+    'a/b#main',
+    'a/b#v1.2.3',
+    'a/b#semver:^1.0.0',
+    `a/b#${commit.slice(0, 7)}`,
+    `a/b#${commit}0`,
+    `a/b#${commit}#main`,
+    `a/b#heads/${commit}`,
+    'a/b',
+    // Without encryption somebody on the way can answer, and "#" behind an archive is no commit.
+    `git://github.com/a/b.git#${commit}`,
+    `git+http://github.com/a/b.git#${commit}`,
+    `http://github.com/a/b.git#${commit}`,
+    `https://example.com/a/b.tgz#${commit}`,
+    `https://github.com/a/b/archive/main.tar.gz#${commit}`,
+    // Not a folder of this repository, or not surely one.
+    'file:../../../lib',
+    'file:lib/../../../../lib',
+    'file:/opt/lib',
+    'file:///opt/lib',
+    'file:~/lib',
+    'file:%2e%2e/%2e%2e/%2e%2e/lib',
+    'file:..\\..\\..\\lib',
+    // Nobody reviews what is in an archive.
+    'file:../../vendor/lib-1.0.0.tgz',
+    './lib.tar.gz',
+  ];
+  assert.deepEqual(await reported(kept), kept);
 });
 
 test('supply-chain/git-url-dependency handles malformed JSON without throwing', async (t) => {
