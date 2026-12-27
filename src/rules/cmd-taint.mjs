@@ -167,6 +167,9 @@ function commands(tokens, note) {
   let unit = [];
   const blocks = [];
   let conditional = false;
+  // IF, FOR and ELSE own the rest of their line, also behind `&`.
+  let owned = false;
+  const outer = [];
   let inlineIf = false;
   let pipe = false;
   let blockRedirect = false;
@@ -176,12 +179,13 @@ function commands(tokens, note) {
     pipe = false;
     blockRedirect = false;
   };
-  const push = (words, name, extra = {}) => unit.push({ words, name, conditional: conditional || (blocks.at(-1) ?? false), ...extra });
+  const push = (words, name, extra = {}) => unit.push({ words, name, conditional: conditional || owned || (blocks.at(-1) ?? false), ...extra });
   for (let i = 0; i < tokens.length;) {
     const token = tokens[i];
     if (SEPARATORS.has(token.op)) {
       if (token.op === '\n' && blocks.length === 0) flush();
       if (token.op === '|') pipe = true;
+      if (token.op === '\n') owned = false;
       inlineIf = false;
       conditional = token.op === '&&' || token.op === '||' || token.op === '|';
       i += 1;
@@ -192,7 +196,9 @@ function commands(tokens, note) {
         note('depth-limit', 'cmd reader nesting limit reached');
         break;
       }
-      blocks.push(conditional || (blocks.at(-1) ?? false));
+      blocks.push(conditional || owned || (blocks.at(-1) ?? false));
+      outer.push(owned);
+      owned = false;
       inlineIf = false;
       conditional = false;
       i += 1;
@@ -200,6 +206,7 @@ function commands(tokens, note) {
     }
     if (token.op === ')') {
       blocks.pop();
+      owned = outer.pop() ?? false;
       if (redirection(tokens[i + 1])) blockRedirect = true;
       i += 1;
       continue;
@@ -208,15 +215,13 @@ function commands(tokens, note) {
     if (/^@+$/.test(token.text) || name === 'else') {
       if (name === 'else') {
         conditional = true;
+        owned = true;
         inlineIf = false;
       }
       i += 1;
       continue;
     }
     if (name === 'rem' || name.startsWith(':')) {
-      // An operator still counts in front of the first word of a remark.
-      const first = tokens[i + 1];
-      if (name === 'rem' && first?.op === undefined && first?.text.includes(REF)) push([first], 'rem');
       if (name.startsWith(':') && !name.startsWith('::')) push([], 'label');
       // REM and labels consume the rest of the physical command line.
       while (i < tokens.length && tokens[i].op !== '\n') i += 1;
@@ -228,6 +233,7 @@ function commands(tokens, note) {
         push(tokens.slice(i, body), 'if');
         i = body;
         conditional = true;
+        owned = true;
         inlineIf = true;
         continue;
       }
@@ -261,6 +267,7 @@ function commands(tokens, note) {
         if (/^do$/i.test(tokens[i]?.text)) {
           i += 1;
           conditional = true;
+          owned = true;
           continue;
         }
         note('unread', 'a cmd FOR has no readable DO command');
@@ -494,7 +501,6 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
       const fixedPath = !conditional && !unit.pipe && !unit.blockRedirect && !jumps && !uncertainScope && redirects.length === 0;
       const uses = percentUses(words, true);
       report(uses, 'percent-expansion', 'cmd');
-      if (name === 'rem') continue;
       const raw = commandWord(words[0].text);
       if ((raw === 'call' || raw.startsWith('call:')) && !words.slice(1).some((word) => word.text === '/?')) {
         // CALL repeats percent expansion on its arguments, including another CALL.
@@ -510,7 +516,9 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
           if (!next) break;
           args = sliceWord(expanded, next[0].length);
         }
-        if (delayed) report(delayedUses(words.slice(1)), 'interpreter-code', 'call');
+        // A late value is data for CALL, except as the command, for a label, for a SET copy or in a pipe.
+        const data = raw === 'call' && !piped && !/^(?::|set$)/i.test(words[1]?.text ?? '');
+        if (delayed) report(delayedUses(data ? words.slice(1, 2) : words.slice(1)), 'interpreter-code', 'call');
       }
       const first = words[0];
       const comspec = /^@*"?\x00"?$/i.test(first.text) &&

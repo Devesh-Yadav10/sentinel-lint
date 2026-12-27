@@ -252,9 +252,7 @@ including settings inherited from job or workflow defaults. Percent expansion
 puts the value in the line before cmd reads its syntax. The rule reports
 `%NAME%` inside double quotes, in blocks, in tests, and in assignments, also
 with substring or replacement modifiers. A plain `%%NAME%%` is quiet, while
-`call echo %%NAME%%` is read again. Labels are skipped, and so is a remark behind
-its first word: `rem %NAME%` is reported, because text that starts with `&` ends
-the remark.
+`call cmd /c echo %%NAME%%` is read again. Labels and remarks are skipped.
 
 After `setlocal EnableDelayedExpansion`, `echo !NAME!` keeps the value as
 data. The rule reports delayed values handed to inline code such as `cmd /c`,

@@ -45,8 +45,8 @@ test('cmd skips remarks and labels, including remarks after a command separator'
   assert.deepEqual(uses('rem x %B%\n@REM fixed "%B%" & echo %B%\n:: %B%\n:label %B%'), []);
   assert.deepEqual(uses('echo a & @rem x %B%\necho a && rem x %B%\necho a || rem x %B%'), []);
   assert.deepEqual(uses('if x==x (\n rem x %B%\n :: %B%\n echo %B%\n)'), ['%B%']);
-  // `rem %B%` with the text `& tool` is `rem & tool`, and that runs the tool.
-  assert.deepEqual(uses('rem %B% x\nrem "%B%"'), ['%B%', '%B%']);
+  // Real cmd.exe (10.0.26100) ran nothing behind REM, also when the value starts with `&`.
+  assert.deepEqual(uses('rem %B% x\nrem "%B%"\n(\nrem %B%\n)'), []);
   assert.deepEqual(uses('echo rem %B%\necho "%B% & rem"'), ['%B%', '%B%']);
 });
 
@@ -121,13 +121,26 @@ test('cmd delayed expansion stays data until passed to a parser', () => {
     'node --eval="tool !B!"',
     'if x==x cmd /c echo !B!',
     'echo ok && cmd /c echo else !B!',
-    'call echo !B!',
+    'call !B!',
+    'call :label "!B!"',
   ]) assert.deepEqual(uses(delayed + script), ['!B!'], script);
+  // CALL gives up on a line in which a late value holds `&` or `|`.
+  assert.deepEqual(uses(delayed + 'call echo !B!\ncall npm version "!B!"\ncall tool.cmd !B!'), []);
+  // The copy of a CALL SET is not followed, so the CALL itself is reported.
+  assert.deepEqual(uses(delayed + 'call set "X=!B!"\necho %X%'), ['!B!']);
 
   // The new cmd expands late there, so the value stays data until that one hands it on.
   assert.deepEqual(uses('cmd /V:ON /c echo !B!\ncmd /v:on /c "echo !B!"'), []);
   assert.deepEqual(uses('cmd /v:on /c powershell -Command "!B!"\ncmd /v /c "echo ok & bash -c !B!"\ncmd /v:on /c "echo !B! | more"'), ['!B!', '!B!', '!B!']);
   assert.deepEqual(uses(delayed + 'setlocal DisableDelayedExpansion\nendlocal\ncmd /c echo !B!'), ['!B!']);
+});
+
+test('cmd reads the rest of an IF or FOR line as part of it', () => {
+  for (const line of ['if x==y echo a & set "B=fixed"', 'if x==y (echo a) & set "B=fixed"', 'if x==x (echo a) else echo b & set "B=fixed"', 'for %%i in () do echo a & set "B=fixed"', '(if x==y echo a & set "B=fixed")']) {
+    assert.deepEqual(uses(`${line}\necho %B%`), ['%B%'], line);
+  }
+  assert.deepEqual(uses('if x==y echo a\nset "B=fixed"\necho %B%'), []);
+  assert.deepEqual(uses('(if x==y echo a) & set "B=fixed"\necho %B%'), []);
 });
 
 test('cmd follows copies and clears them only after a sure assignment', () => {
