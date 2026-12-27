@@ -14,7 +14,7 @@ import { promises as fs, realpathSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { applyBaseline, BaselineError, formatBaseline, loadBaseline } from './baseline.mjs';
+import { applyBaseline, BaselineError, COPY_LEFT, copyKey, formatBaseline, heldCopies, knownLeftNotice, loadBaseline, withCopies } from './baseline.mjs';
 import { ChangedError, changedSince, filterChanged } from './changed.mjs';
 import { explainRule, ExplainError } from './explain.mjs';
 import { serveMcp } from './mcp.mjs';
@@ -22,10 +22,10 @@ import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.m
 import { resolveRules, scan } from './engine.mjs';
 import { assertValidGlob } from './globs.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
-import { BASELINE_NAME, firstFindings, nextStep, openFindings } from './reporters/overview.mjs';
+import { BASELINE_NAME, firstFindings, nextStep } from './reporters/overview.mjs';
 import { formatOmissions, needsOverview } from './reporters/terminal.mjs';
 import { readRepositoryName } from './repository-name.mjs';
-import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
+import { applyFixes, byPosition, FIXABLE_RULE, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
 import { ApiSettingsError, createLookup, readApiSettings } from './github-refs.mjs';
 import { formatPinJson, formatPinSummary, isPinComplete, planPins, scanUnpinned } from './pin.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
@@ -411,9 +411,29 @@ export function incompleteNotice(result, limit = 10) {
   return `${lines.join('\n')}\n`;
 }
 
-/** Plan the edits for a scan. A single file named through a link stays as it is. */
-async function planScanFixes(target, scanned, config) {
-  const plan = planFixes(scanned, { maxFileSize: config.maxFileSize });
+/**
+ * Plan the edits for some findings of a scan. Equal copies that a baseline
+ * cannot tell apart are all repaired or all left. A single file named through a
+ * link stays as it is.
+ */
+async function planScanFixes(target, scanned, wanted, config) {
+  let findings = wanted.filter((finding) => finding.ruleId === FIXABLE_RULE);
+  const held = [];
+  let plan;
+  for (;;) {
+    plan = planFixes({ ...scanned, findings }, { maxFileSize: config.maxFileSize });
+    const place = (entry) => `${entry.file}:${entry.line}:${entry.column}`;
+    const reasons = new Map(plan.skipped.map((entry) => [place(entry), entry.reason]));
+    const keys = heldCopies(findings, (finding) => reasons.has(place(finding)));
+    if (keys.size === 0) break;
+    // Without them the plan for the rest can differ, so it is made again.
+    for (const finding of findings) {
+      const { file, line, column } = finding;
+      if (keys.has(copyKey(finding))) held.push({ file, line, column, reason: reasons.get(place(finding)) ?? COPY_LEFT });
+    }
+    findings = findings.filter((finding) => !keys.has(copyKey(finding)));
+  }
+  plan.skipped = [...plan.skipped, ...held].sort(byPosition);
   const stat = await fs.lstat(target);
   if (!stat.isSymbolicLink() || (await fs.stat(target)).isDirectory()) return plan;
   const refused = plan.fixed.map(({ file, line, column }) => ({ file, line, column, reason: 'the scan path is a link to a file' }));
@@ -529,8 +549,9 @@ async function commandScan(options, io) {
   const compare = (found) => (baseline === null ? found : applyBaseline(found, baseline));
   const limit = (found) => (changedPaths === null ? found : filterChanged(found, changedPaths));
   if (options.fix || options.fixDryRun) {
-    const wanted = limit(compare(scanned));
-    let plan = await planScanFixes(target, { ...wanted, findings: openFindings(wanted) }, config);
+    const before = limit(compare(scanned));
+    const wanted = withCopies(before);
+    let plan = await planScanFixes(target, before, wanted, config);
     if (options.fixDryRun) {
       fixDiff = formatFixDiff(plan.files);
     } else {
@@ -546,6 +567,7 @@ async function commandScan(options, io) {
       if (plan.files.length > 0) scanned = await scan({ root: target, config, rules });
     }
     write(io.stderr, formatFixSummary(plan, { dryRun: options.fixDryRun, quiet: options.quiet }));
+    write(io.stderr, knownLeftNotice(before, wanted, FIXABLE_RULE, 'fix').text);
   }
   const fullResult = compare(scanned);
   const result = limit(fullResult);
@@ -556,7 +578,7 @@ async function commandScan(options, io) {
   const screen = isTTY === true && (options.output === null || options.output === '-') ? { rows, columns } : {};
   let overview = {};
   if (format === 'terminal' && fixDiff === null && !options.quiet && needsOverview(result, screen)) {
-    const plan = await planScanFixes(target, { ...result, findings: firstFindings(result) }, config);
+    const plan = await planScanFixes(target, result, withCopies(result, firstFindings(result)), config);
     overview = {
       next: nextStep(result, {
         scan: { ...scanOptions(options), ...(options.failOn === null ? {} : { failOn: options.failOn }) },
@@ -568,7 +590,7 @@ async function commandScan(options, io) {
       repository: (stat.isDirectory() ? await readRepositoryName(target) : null) ?? undefined,
     };
   }
-  const fixable = format === 'agent' && fixDiff === null ? (await planScanFixes(target, { ...result, findings: openFindings(result) }, config)).fixed.length : 0;
+  const fixable = format === 'agent' && fixDiff === null ? (await planScanFixes(target, result, withCopies(result), config)).fixed.length : 0;
   const report = fixDiff ?? formatReport(format, result, {
     screen,
     ...overview,

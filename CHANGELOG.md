@@ -12,7 +12,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Changed
 
 - `--format agent` prints the fix and the `explain` command of a rule once, at its first finding, so a long report is shorter.
-- `--fix` and `--fix-dry-run` leave findings alone that the file in `--baseline` knows. They were fixed too before. Run `--fix` without `--baseline` to clean them up.
+- `--fix` and `--fix-dry-run` leave findings alone that the file in `--baseline` knows. They were fixed too before. A line on stderr says how many were left. Run `--fix` without `--baseline` to clean them up. When a file has a new finding that equals a known one, all copies are repaired, or none if one of them cannot be.
 
 ### Fixed
 

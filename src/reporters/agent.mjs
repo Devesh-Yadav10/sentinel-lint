@@ -8,6 +8,7 @@
  * in length, and never allowed to close a code span or open a Markdown block.
  */
 
+import { withCopies } from '../baseline.mjs';
 import { meetsThreshold, severityRank } from '../rule-api.mjs';
 import { plural, singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
@@ -93,9 +94,9 @@ export function recheckCommand(spec) {
  * The commands that repair findings of this report, with a comment above each.
  * pin comes first, because the other one ends with a new report.
  */
-function fixCommands(open, { recheck = {}, fixable = 0 }) {
+function fixCommands(repairable, { recheck = {}, fixable = 0 }) {
   const lines = [];
-  const pinnable = open.filter((finding) => finding.ruleId === 'actions/unpinned-action' && / uses ref "/.test(finding.message)).length;
+  const pinnable = repairable.filter((finding) => finding.ruleId === 'actions/unpinned-action' && / uses ref "/.test(finding.message)).length;
   if (pinnable > 0) {
     lines.push(`# pins actions to commits (${pinnable} ${plural(pinnable, 'finding')}), asks the GitHub API. Run it once, it names what it leaves and why`);
     lines.push(pinCommand(recheck));
@@ -228,7 +229,7 @@ export function formatAgent(result, options = {}) {
   // block line by line. The closing command holds every value of the others.
   const recheck = options.recheck === false ? null : recheckCommand(options.recheck ?? {});
   const isPlain = recheck !== null && singleLine(recheck) === recheck;
-  const commands = isPlain ? fixCommands(open, options) : '';
+  const commands = isPlain ? fixCommands(withCopies(result), options) : '';
   if (commands !== '') {
     out.push('', '## fix with a command', '', 'These commands change files. Run them before you edit by hand, and read the diff.', '');
     pushCommands(out, commands);

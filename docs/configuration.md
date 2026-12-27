@@ -171,8 +171,9 @@ disappear and is an empty argument afterwards.
 
 - Suppressed findings, excluded files and a rule that is `off` are not changed.
   `--fail-on` does not limit what is fixed.
-- Findings that a `--baseline` knows are not changed. To clean them up, run `--fix`
-  without it and write the baseline again.
+- Findings that a `--baseline` knows are not changed, and stderr says how many were left.
+  To clean them up, run `--fix` without it and write the baseline again. An
+  [equal copy](#what-matches) of a new finding is the exception.
 - `--write-baseline` and `--output` get the result after the fix.
 - `--fix-dry-run` cannot be combined with `--fix`, `--output`, `--write-baseline`
   or the JSON and SARIF formats.
@@ -207,7 +208,8 @@ the diff, and let Dependabot or Renovate bring updates.
 It works on what the rule reports: `trustedActions`, `exclude`, ignore comments and a
 rule that is `off` count here too, and `actions/*` and `github/*` stay as they are.
 `--changed`, `--include` and `--exclude` limit the files as in a scan, and what a
-`--baseline` knows is neither changed nor looked up.
+`--baseline` knows is neither changed nor looked up, except an
+[equal copy](#what-matches) of a new finding.
 Plugins are never loaded.
 
 ### What is sent
@@ -320,8 +322,10 @@ The file holds, for each rule, file and message, a fingerprint and a count. It
 holds no source text or messages. Line numbers are not part of the match, so a
 finding that moves is still known. If a file has more matching findings than
 the count, the extra ones are new. The scanner cannot tell which copy is the
-new one, so the first ones in report order are treated as known. `--fix` and
-`sentinel-lint pin` change the others.
+new one, so the first ones in report order are treated as known. For the same reason
+`--fix` and `sentinel-lint pin` repair all copies in a file when one of them is new. When one
+of the copies cannot be repaired, they leave all of them, so that the scan still fails.
+After a repair the entry is stale, so write the baseline again.
 
 This also means:
 
@@ -402,7 +406,7 @@ is wrong, how to fix it and the `sentinel-lint explain` command that explains
 the rule. The last two stand only at the first finding of a rule. When `sentinel-lint pin`
 or `--fix` may repair findings, the commands stand above the list, quoted for sh, bash and
 zsh. They have the options of
-the scan, so they only change findings that the report lists as new. No command is printed
+the scan, so they only change findings that the report lists as new, and their equal copies. No command is printed
 when a name in it has a line break or another control character. Identical findings at the same place are grouped with a count. At
 most 50 groups are printed. New findings get priority over known ones when
 space runs out. A line says how many findings were left out and that
