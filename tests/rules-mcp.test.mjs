@@ -285,6 +285,22 @@ test('mcp/insecure-remote-url allows loopback endpoints', async (t) => {
   assert.equal(byRule(result, 'mcp/insecure-remote-url').length, 0);
 });
 
+test('mcp/insecure-remote-url distinguishes loopback from unspecified addresses', async (t) => {
+  const cases = [
+    ['http://127.0.0.2:8080/sse', 0],
+    ['http://[::1]:8080/sse', 0],
+    ['http://[::ffff:127.0.0.1]:8080/sse', 0],
+    ['http://[::ffff:127.0.0.2]:8080/sse', 0],
+    ['http://0.0.0.0:8080/sse', 1],
+    ['http://[::]:8080/sse', 1],
+    ['http://192.0.2.1:8080/sse', 1],
+  ];
+  for (const [url, expected] of cases) {
+    const result = await scanTree(t, manifest(`      "url": "${url}"`));
+    assert.equal(byRule(result, 'mcp/insecure-remote-url').length, expected, url);
+  }
+});
+
 test('mcp/insecure-remote-url allows TLS endpoints', async (t) => {
   const result = await scanTree(t, manifest('      "url": "https://mcp.example.com/sse"'));
   assert.equal(byRule(result, 'mcp/insecure-remote-url').length, 0);

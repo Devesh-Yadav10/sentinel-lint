@@ -26,9 +26,21 @@ function serverName(server) {
 }
 
 
+function isIPv4Address(value) {
+  const parts = value.split('.');
+  return parts.length === 4 && parts.every((part) => /^(?:0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255);
+}
+
 export function isLoopback(hostname) {
   const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0';
+  if (host === 'localhost' || host === '::1') return true;
+  if (isIPv4Address(host)) return host.startsWith('127.');
+  const mappedDot = /^::ffff:(\d+(?:\.\d+){3})$/.exec(host);
+  if (mappedDot !== null) return isIPv4Address(mappedDot[1]) && mappedDot[1].startsWith('127.');
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(host);
+  if (mappedHex === null) return false;
+  const upper = Number.parseInt(mappedHex[1], 16);
+  return upper >= 0x7f00 && upper <= 0x7fff;
 }
 
 export function collectInsecureUrls(text) {
