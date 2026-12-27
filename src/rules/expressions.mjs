@@ -139,8 +139,11 @@ const isOfSystem = (name) => SYSTEM_ENV_RE.test(name) && !RUNNER_TEXT.includes(n
 
 /** Names that a script reads as a variable. In PowerShell only `env:NAME` is one of the environment. */
 function readNames(text) {
-  const names = [...text.matchAll(/\$\{?env:(\w+)|%(\w+)(?::[^%\n]*)?%|!(\w+)(?::[^!\n]*)?!/gi)].map((match) => match[1] ?? match[2] ?? match[3]);
-  if (!/\$\{?env:/i.test(text)) for (const [, name] of text.matchAll(/\$\{?#?([A-Za-z_]\w*)/g)) names.push(name);
+  const names = [...text.matchAll(/\$\{?env:(\w+)/gi)].map((match) => match[1]);
+  if (names.length === 0) for (const [, name] of text.matchAll(/\$\{?#?([A-Za-z_]\w*)/g)) names.push(name);
+  // In a script with a dollar sign, one letter is a part of a date, as in "date +%Y%m%d".
+  const least = /\$[\w({]/.test(text) ? 2 : 1;
+  for (const [, late, name = late] of text.matchAll(/!(\w+)(?::[^!\n]*)?!|%(\w+)(?::[^%\n]*)?%/g)) if (name.length >= least) names.push(name);
   return names.filter((name) => /^[A-Za-z_]/.test(name));
 }
 

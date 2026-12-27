@@ -368,6 +368,10 @@ test('an input next to text of an outsider in one use keeps the severity', async
       'iex "$env:A $env:B"', 'iex "$env:B $env:A"', 'iex "$env:A $env:C $env:B"', 'iex ("{0} {1}" -f $env:A, $env:B)', 'function f($x) { iex $x }\nf "$env:B $env:A"',
       'Start-Job { param($x, $y) iex "$x $y" } -ArgumentList $env:A, $env:B', 'pwsh -Command "$env:A $env:B"', '$x = $env:B; iex "$env:A $x"',
     ],
+    cmd: [
+      'echo "%A% %B%"', 'echo "%B% %A%"', 'echo %A% %C% %B%', 'cmd /c "x %A% %B%"', 'cmd /c "x %B% %A%"', 'set "X=%B%"\necho %A% %X%',
+      'setlocal EnableDelayedExpansion\ncmd /c x !A! !B!', 'setlocal EnableDelayedExpansion\ncmd /c x !B! !C! !A!',
+    ],
   };
   const missed = [];
   for (const [shell, scripts] of Object.entries(uses)) {
@@ -401,7 +405,7 @@ test('an expression next to text of an outsider keeps the severity', async (t) =
     for (const script of [`echo "K=${input} $B" >> "$GITHUB_ENV"`, `echo "K=$B ${input}" >> "$GITHUB_ENV"`, `printf -v X %s "$B"\necho "K=${input}$X" >> "$GITHUB_ENV"`]) assert.equal(await result({ script, where }, ENV_FILE), 'critical', `${where} ${script}`);
   }
   assert.equal(await result({ script: `$x = $env:B\n"K=${input}$x" >> $env:GITHUB_ENV`, shell: 'pwsh' }, ENV_FILE), 'critical');
-  assert.equal(await result({ script: `echo "K=${input}" >> "$GITHUB_ENV"` }, ENV_FILE), 'warning');
+  for (const more of ['', '-$(date +%Y%m%d)', '-$GITHUB_SHA']) assert.equal(await result({ script: `echo "K=${input}${more}" >> "$GITHUB_ENV"` }, ENV_FILE), 'warning', more);
   // JavaScript is not followed, so whatever it reads can be in it.
   const js = (script) => result({ script, key: 'script', uses: '        uses: actions/github-script@v7\n' }, 'actions/github-script-injection');
   for (const script of [`await exec.exec(\`./x ${input} \${process.env.B}\`)`, `await exec.exec(\`./x \${process.env["B"]} ${input}\`)`, `f(process.env, "${input}")`, `await exec.exec(\`./x ${input} \${context.payload.pull_request.title}\`)`]) assert.equal(await js(script), 'critical', script);
