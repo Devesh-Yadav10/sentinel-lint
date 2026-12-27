@@ -209,7 +209,10 @@ matrix is still read as Bash. These uses are reported:
 
 Copies are followed through assignments, strings, `+`, `-f`, `-replace`,
 `-split`, `-join`, methods such as `.Trim()`, pipelines, script blocks, loops
-and functions of the same script. `Write-Output $env:NAME` and
+and functions of the same script. In a simple call each parameter gets its own
+argument, by name or position. In any other call every parameter gets all of
+them. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
+`Write-Output $env:NAME` and
 `git checkout $env:NAME` are accepted, because PowerShell does not split a value
 into words. Windows PowerShell 5.1 does not escape double quotes inside a value
 when it starts another program, so there a value can still turn into more
@@ -217,11 +220,15 @@ arguments. Fixed code is read as a script of its own: `iex 'tool $env:NAME'` is
 accepted, and `pwsh -Command 'iex $env:NAME'` is reported. Fixed text that is
 changed before it runs, as with `-f`, is not read again. Numbers and
 comparisons, such as `[int]$env:NAME` and `$env:NAME -eq 'x'`, end the finding.
-A pattern such as `if ($env:NAME -match '^\w+$')` does not.
+A pattern such as `if ($env:NAME -match '^\w+$')` does not. `$Matches` is clean
+only inside the `if` of a clean match, because a match that fails keeps the old
+text in it.
 
 Not covered yet: text that is written to a script file and run later,
-splatting, `Start-Process`, `Add-Type`, `-EncodedCommand`, `Invoke-Command`
-with text, `$ExecutionContext.InvokeCommand`, aliases that the script makes, the
+splatting into a command that is not a function of the script, `Start-Process`, `Add-Type`, `-EncodedCommand`, `Invoke-Command`
+with text, `$ExecutionContext.InvokeCommand`, aliases that the script makes, `Tee-Object
+-Variable`, `-OutVariable`, a calculated property as in
+`Select-Object @{N='x'; E={iex $_}}`, `[void]$list.Append($env:NAME)`, the
 message of a thrown error, and a value that is read with
 `[Environment]::GetEnvironmentVariable` or `Get-Item env:NAME`. A string or a
 bracket that never closes, or nesting that is too deep, gives a diagnostic.
@@ -229,7 +236,7 @@ bracket that never closes, or nesting that is too deep, gives a diagnostic.
 The rule is deliberately deterministic and intra-step. It does not model job or
 workflow env propagation, step or job outputs, matrix, artifact or cache
 handoff, composite input propagation, cmd parsing, the full shell
-grammar or control flow, the arguments of functions, or cross-step file dataflow. Direct
+grammar or control flow, the arguments of Bash functions, or cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
 ending is shell dependent, the scan is marked incomplete instead of choosing one

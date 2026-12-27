@@ -171,6 +171,54 @@ test('PowerShell: copies are followed', () => {
   assert.deepEqual([event.sourceEnv, event.copied, event.copyName, event.copyStart, event.start, event.end], ['B', true, 'x', 0, 16, 18]);
 });
 
+test('PowerShell: a workflow expression is one plain value', () => {
+  for (const script of [
+    'pwsh -NoProfile -WorkingDirectory ${{ github.workspace }} -Command "tool $env:B"',
+    "if ($x) { tool ${{ format('}}{0}', 1) }} }\niex $env:B",
+    '$a = ${{ inputs.x && 1 }}\niex "$a $env:B"',
+  ]) assert.equal(analyze(script).events.length, 1, script);
+  accepts(['${{ inputs.tool }} $env:B', 'Write-Output ${{ github.ref }} $env:B']);
+});
+
+test('PowerShell: a dot at the end of an argument is text, and --% ends at an operator', () => {
+  for (const script of [
+    'Write-Host Deploying $version.\nInvoke-Expression "tool $env:B"',
+    'tool --% /a && iex $env:B',
+    'tool --% /a || iex $env:B',
+    'tool --% "a | b" | iex $env:B',
+  ]) assert.equal(analyze(script).events.length, 1, script);
+  accepts(['cmd.exe --% /c "type a.txt | findstr x"', 'tool --% "a && iex $env:B"', 'tool --% /a ; iex $env:B']);
+});
+
+test('PowerShell: a call hands its arguments to the right parameters', () => {
+  const run = 'function Run($Exe, $Code) { iex $Code }\n';
+  for (const script of [
+    'function Main { Invoke-Tool $env:B }\nfunction Invoke-Tool($c) { Invoke-Expression $c }\nMain',
+    'function Main { & $run $env:B }\n$run = { param($c) iex $c }\nMain',
+    'function Publish { param([string]$Title = $env:B) Invoke-Expression "tool $Title" }\nPublish',
+    'param($Title = $env:B)\niex $Title',
+    '$run = { param($c) iex $c }; & $run $env:B',
+    '$run = { param($c) iex $c }; $run.Invoke($env:B)',
+    'Start-Job { param($c) iex $c } -ArgumentList $env:B',
+    'Invoke-Command -ScriptBlock { param($a, $c) iex $c } -Args 1, $env:B',
+    `${run}Run git $env:B`, `${run}Run -Code $env:B git`, `${run}Run -Co:$env:B git`, `${run}Run -Code:@($env:B) git`,
+    `${run}$all = @('git', $env:B); Run @all`, `${run}Run -Other $env:B`,
+    'function Rest($a) { iex $args[0] }\nRest 1 $env:B',
+    'function Each { param([Parameter(ValueFromPipeline)]$a) process { iex $a } }\n$env:B | Each',
+    "$null = $env:B -match '.+'; $null = 'abc' -match 'zzz'; iex $Matches[0]",
+  ]) assert.equal(analyze(script).events.length, 1, script);
+  accepts([
+    'function Exec([scriptblock]$Cmd, [string]$Message) { & $Cmd; if ($LASTEXITCODE -ne 0) { throw $Message } }\nExec { git push } "Push failed for $env:B"',
+    'function Start-Tool($Exe, $Arguments) { & $Exe @Arguments }\nStart-Tool git $env:B\nStart-Tool git a, $env:B\nStart-Tool -Arguments $env:B git',
+    'function Wait([int]$n) { iex "tool $n" }\nWait $env:B',
+    `${run}Run $env:B 'tool'`,
+    'function Publish { param($Title = $env:B) iex "tool $Title" }\nPublish fixed',
+    "$null = $env:B -match 'x'; if ($version -match '(a)') { iex $Matches[1] }",
+    '$f = { & $f $env:B }; & $f $env:B',
+    'if ($a; $b -match 1) { tool $env:B }',
+  ]);
+});
+
 test('PowerShell: numbers, comparisons and a sure new value end the finding', () => {
   accepts([
     'iex ([int]$env:B)',

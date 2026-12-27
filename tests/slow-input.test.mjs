@@ -53,6 +53,7 @@ const INPUTS = {
   'filters of a lookup': ['.github/workflows/a.yml', shellStep(`x=$(gh api "$T" --jq '${fill('.a | ')}.id')`)],
   'copies through pipes': ['.github/workflows/a.yml', shellStep(`x=$(echo "$T" ${fill('| cat ')})`)],
   'open brackets in PowerShell': ['.github/workflows/a.yml', powerShellStep(fill('$('))],
+  'braces that never close in PowerShell': ['.github/workflows/a.yml', powerShellStep(`"${fill('${')}"`)],
   'members in PowerShell': ['.github/workflows/a.yml', powerShellStep(`$x${fill('.a')}`)],
   'calls in PowerShell': ['.github/workflows/a.yml', powerShellStep(`function f($p) { iex $p } ${fill('; f $env:T')}`)],
   'functions in PowerShell': ['.github/workflows/a.yml', powerShellStep(Array.from({ length: 5000 }, (_, i) => `function f${i} { iex $x${i} }; $x${i} = $env:T; f${i}`).join('; '))],
