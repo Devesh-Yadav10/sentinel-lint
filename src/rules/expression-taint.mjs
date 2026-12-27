@@ -4441,7 +4441,10 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
   if (!endsBlock) for (const { text, append, force } of stdoutTargets) if (!append && (force || !noclobber) && command.executionCertain === true) state.files.setText(text, null);
   const copy = candidates.find(({ baseName }) => /^(?:cp|mv|ln|install)$/.test(baseName));
   if (copy !== undefined) {
-    const files = words.slice(copy.effectiveIndex + 1).map(fileKey).filter((text) => !text.startsWith('-'));
+    const operands = words.slice(copy.effectiveIndex + 1).map(fileKey);
+    // The word behind `install -m` is a mode and no file.
+    const isValue = (index) => copy.baseName === 'install' && /^(?:-[A-Za-z]*[gmoS]|--(?:group|mode|owner|suffix))$/.test(operands[index - 1] ?? '');
+    const files = operands.filter((text, index) => !text.startsWith('-') && !isValue(index));
     const use = files.length === 2 ? state.getFile(files[0]) : null;
     if (use !== null && use !== undefined) state.setFile(files[1], use);
     const fixedText = files.length === 2 ? state.files.text(files[0]) : null;

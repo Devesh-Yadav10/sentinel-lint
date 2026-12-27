@@ -4042,6 +4042,14 @@ test('a command in the pattern or the offset of an expansion is read', () => {
   ]) assert.deepEqual(events(script), [], script);
 });
 
+test('install copies a script file, and its mode is no file', () => {
+  for (const command of ['install f.sh g.sh', 'install -m 444 f.sh g.sh', 'install -m 755 f.sh ./g.sh', 'install -Dm 755 -o root -g root f.sh g.sh', 'install --mode 755 f.sh g.sh', 'install --mode=755 f.sh g.sh', 'sudo install -m 755 f.sh g.sh', 'install f.sh g.sh -m 755']) {
+    assert.ok(runsFile(`echo "$TAINTED" > f.sh\n${command}\nbash g.sh`), command);
+    assert.ok(runsFile(`echo "$TAINTED" > f.sh\n${command}\n./g.sh`), command);
+  }
+  for (const script of ['echo "$TAINTED" > f.txt\ninstall -m 755 tool.sh g.sh\nbash g.sh', 'echo "$TAINTED" > 755\ninstall -m 755 g.sh\nbash g.sh']) assert.deepEqual(events(script), [], script);
+});
+
 test('odd file names do not stop the scan', () => {
   for (const name of ['""', '.', '..', '/', '//', './', '../..', '/..', '~', '"$PWD"', '"$HOME"', '"$PWD/"', '"${PWD:-x}"', '$()', '"$(pwd)"', '*', '{a,b}/f.sh', '$1', '"$@"', '"a\nb"', "$'\\x00'", 'x'.repeat(5000), './'.repeat(5000) + 'f.sh', '../'.repeat(3000) + 'f.sh']) {
     for (const script of [`echo "$TAINTED" > ${name}\nbash ${name}\n${name}`, `cd ${name}\npushd ${name}\npopd\npopd\ncd -\necho "$TAINTED" > f.sh\n./f.sh`, `cd\ncd -\npopd\npushd\npushd +1\ncd a b\ncd -- ${name}`]) {
