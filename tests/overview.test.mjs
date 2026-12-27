@@ -316,6 +316,12 @@ test('a long report has one entry for the same finding, with every place', () =>
   ]);
 });
 
+test('files with a critical finding stand before the others in a long report', () => {
+  const files = (findings, options) => bodyOf(findings, options).filter((line) => /^\w+\.yml$/.test(line));
+  const errors = many(30, (index) => at('error', 'container/host-network', `${String.fromCharCode(97 + index % 3)}.yml`, index + 1)).sort((left, right) => (left.file < right.file ? -1 : 1));
+  assert.deepEqual(files([...errors, at('error', 'container/host-network', 'd.yml', 1), at('critical', INJECTION, 'd.yml', 2), at('critical', INJECTION, 'e.yml', 2)]), ['d.yml', 'e.yml', 'a.yml', 'b.yml', 'c.yml']);
+});
+
 test('no place and no critical finding is lost in a long report', () => {
   const names = ['a', 'b "c"', 'd', '"', ''];
   const rules = [[INJECTION, 'critical'], ['container/host-network', 'error'], [UNPINNED, 'warning'], ['plugin/x', 'info']];

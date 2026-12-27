@@ -406,6 +406,25 @@ function keyTailOf(text) {
   return { hasKeyPart, lastKey };
 }
 
+// The END marker of a key block without a key is close to its header.
+const EMPTY_BLOCK_LENGTH = 200;
+// The text of a block that is written in one piece. Quotes, "+", "$", "%",
+// brackets and the like can put text from elsewhere into it.
+const ONE_PIECE_RE = /^[\w\s.\\/=:;,*()#-]*$/;
+
+/**
+ * True for a key header with its END marker and less text between them than any
+ * key has, as in "\n...\n". Where text from elsewhere can stand there, as in
+ * "\n%s\n" or in two constants for the markers, the block stays a finding.
+ */
+function isEmptyKeyBlock(text, end) {
+  const near = text.slice(end, end + EMPTY_BLOCK_LENGTH);
+  const stop = near.indexOf('-----END ');
+  if (stop === -1) return false;
+  const body = near.slice(0, stop);
+  return ONE_PIECE_RE.test(body) && body.replace(/\\+[nrt]|\s/g, '').length < KEY_BODY_LENGTH;
+}
+
 /**
  * A private key header that no key can follow. A closing quote, backtick,
  * regular expression slash or ellipsis comes right after it, no key-like text
@@ -420,7 +439,8 @@ function isBareKeyHeader(text, end, tail) {
 
 /**
  * Find all vendor token matches with positions, dropping overlaps. A private
- * key header that no key can follow is not a match; see isBareKeyHeader.
+ * key header that no key can follow is not a match; see isBareKeyHeader and
+ * isEmptyKeyBlock.
  * @returns {{kind: string, line: number, column: number, index: number}[]}
  */
 export function findTokenMatches(text) {
@@ -431,7 +451,8 @@ export function findTokenMatches(text) {
     let match = regex.exec(text);
     while (match !== null) {
       const end = match.index + match[0].length;
-      if (kind !== PRIVATE_KEY_KIND || !isBareKeyHeader(text, end, (tail ??= keyTailOf(text)))) {
+      const isHarmless = kind === PRIVATE_KEY_KIND && (isEmptyKeyBlock(text, end) || isBareKeyHeader(text, end, (tail ??= keyTailOf(text))));
+      if (!isHarmless) {
         matches.push({ kind, index: match.index, value: match[0] });
       }
       if (match[0].length === 0) regex.lastIndex += 1;

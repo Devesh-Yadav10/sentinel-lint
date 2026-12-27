@@ -1632,6 +1632,11 @@ its key. All of this has to be true:
 - the file has no `-----END` marker and no run of 40 or more such characters,
   before or after the header
 
+A block with its `-----END` marker is skipped when less than 40 characters stand
+between the two, as in `\n...\n`, because the shortest private key has 64. Where
+text from elsewhere can stand there, as in `\n%s\n`, `\n${key}\n` or two
+constants for the markers, it is reported.
+
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
 
@@ -1658,7 +1663,8 @@ Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
 comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored when
 the entire value is fixed: a single string literal, a template literal without
 interpolation, fixed strings joined with `+`, or `null`, with brackets around
-the value or a joined piece allowed. One variable among the joined pieces and
+the value or a joined piece allowed. Code that only reads
+`props.dangerouslySetInnerHTML`, for example to compare it, is ignored too. One variable among the joined pieces and
 interpolated templates are still reported. Use `textContent`, an escaping
 template engine or a maintained sanitizer.
 

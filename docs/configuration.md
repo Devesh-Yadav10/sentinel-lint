@@ -357,7 +357,8 @@ code owner review, or scan with a copy taken from the base branch. See
 
 The text report lists every finding by file. When the findings fill more than
 one screen, equal findings become one entry with all of their places. Critical
-and error findings come first, by file. The others follow by rule:
+and error findings come first, by file, and the files with a critical one before
+the others. Warnings and infos follow by rule:
 
 ```text
 .github/workflows/triage.yml

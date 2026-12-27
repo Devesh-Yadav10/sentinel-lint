@@ -81,6 +81,8 @@ function byFile(findings) {
   return files;
 }
 
+const hasCritical = (findings) => Number(findings.some((finding) => finding.severity === 'critical'));
+
 /** True when these findings fill more than one screen. */
 function isLongList(findings, screen = {}) {
   const limit = screen.rows > 0 ? Math.max(screen.rows, SMALLEST_SCREEN) : PAGE_ROWS;
@@ -178,15 +180,20 @@ export function formatTerminal(result, options = {}) {
     dim: (text) => paint(color, ANSI.gray, text),
     severity: (severity, text) => paint(color, SEVERITY_COLOR[severity] ?? ANSI.yellow, text),
   };
-  // In a long report the critical and error findings stand first, equal ones of
-  // a file as one entry, and the rest is one part for each rule.
+  // In a long report the critical and error findings stand first, the files with a
+  // critical one before the others and equal findings of a file as one entry. The
+  // rest is one part for each rule.
   const isLong = isLongList(visible, options.screen);
   const width = columns > 0 ? columns : Infinity;
   const alone = isLong ? visible.filter(isUrgent) : visible;
   const grouped = isLong ? visible.filter((finding) => !isUrgent(finding)) : [];
   const explained = new Set();
 
-  for (const findings of byFile(alone)) {
+  const files = byFile(alone);
+  // The sort is stable, so the files keep their order otherwise.
+  if (isLong) files.sort((left, right) => hasCritical(right) - hasCritical(left));
+
+  for (const findings of files) {
     if (out.at(-1) !== '') out.push('');
     out.push(paint(color, ANSI.bold, cleanPath(findings[0].file ?? '(repository)')));
     const entries = isLong ? foldFile(findings, { indent: DETAIL, width }) : findings.map((finding) => ({ finding, others: [] }));

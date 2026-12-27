@@ -107,7 +107,7 @@ export function firstStep(fix) {
 
 // Tests, examples, documentation and minified copies. Their findings count like
 // all others, they are only not the first to look at.
-const ASIDE_FOLDER = /^(?:(?:unit|integration|e2e)?[-_]?tests?|__(?:tests?|mocks?|snapshots?)__|test[-_]?(?:data|fixtures?|utils?|suite)|fixtures?|mocks?|specs?|examples?|samples?|demos?|docs?|documentation)$/i;
+const ASIDE_FOLDER = /^(?:(?:unit|integration|e2e)?[-_]?tests?|testing|__(?:tests?|mocks?|snapshots?)__|test[-_]?(?:data|fixtures?|utils?|suite)|fixtures?|mocks?|specs?|examples?|samples?|demos?|docs?|documentation)$/i;
 const ASIDE_FILE = /[._-](?:test|tests|spec|min)\.\w+$|^test_|\.(?:md|mdx|rst|adoc)$/i;
 
 function isAside(file) {

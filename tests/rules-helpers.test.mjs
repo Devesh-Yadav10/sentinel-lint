@@ -181,6 +181,37 @@ test('findTokenMatches keeps a private key header when a key can follow it', () 
   assert.equal(findTokenMatches(`'${PEM_HEADER}'\n-----END PRIVATE KEY-----\n`).length, 1);
 });
 
+test('findTokenMatches skips a private key block without a key, and keeps every block that can have one', () => {
+  const end = ['-----END', 'PRIVATE KEY-----'].join(' ');
+  const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
+  const other = `const other = "${body}";\n`;
+  // The whole text of the block is there and shorter than any key, so the rest of the file does not matter.
+  for (const text of ['', '\n', '\\n...\\n', '\\\\nabc\\\\n', '\r\n(snip)\r\n', '\nMIIEowIBAAKCAQEA...\n', '\n    # your key here\n    ']) {
+    assert.deepEqual(findTokenMatches(`${PEM_HEADER}${text}${end}`), [], text);
+    assert.deepEqual(findTokenMatches(`${other}${PEM_HEADER}${text}${end}\n${other}`), [], text);
+  }
+  // Text from elsewhere can stand in these, also a key.
+  for (const text of ['\\n%s\\n', '\\n${key}\\n', '\\n" + key + "\\n', '";\nconst END = "', '\n<key>\n', '\n{{ key }}\n']) {
+    assert.equal(findTokenMatches(`"${PEM_HEADER}${text}${end}"`).length, 1, text);
+  }
+  // Ed25519 has the shortest key with 64 characters. Whatever has 40 is reported, also in pieces.
+  const shortest = 'MC4CAQAwBQYDK2VwBCIEIJ'.padEnd(64, 'x');
+  for (const text of [`\n${shortest}\n`, `\\n${shortest}\\n`, shortest.slice(0, 40), shortest.match(/.{1,16}/g).join('\n'), shortest.match(/.{1,8}/g).join('\\n'), shortest.match(/.{1,16}/g).join('" +\n"'), [...shortest].join(' ')]) {
+    assert.equal(findTokenMatches(`${PEM_HEADER}${text}${end}`).length, 1, text);
+  }
+  // Without the END marker nobody knows where the block ends.
+  assert.equal(findTokenMatches(`${PEM_HEADER}\nabc\n`).length, 1);
+  assert.equal(findTokenMatches(`${PEM_HEADER}\n${PEM_HEADER}\n${body}\n${end}`).length, 2);
+});
+
+test('findTokenMatches stays linear on a text with many empty private key blocks', () => {
+  const block = `${PEM_HEADER}\\n...\\n-----END PRIVATE KEY-----\n`;
+  const start = performance.now();
+  assert.deepEqual(findTokenMatches(block.repeat(40000)), []);
+  assert.equal(findTokenMatches(`${PEM_HEADER}${' '.repeat(180)}`.repeat(10000)).length, 10000);
+  assert.ok(performance.now() - start < 5000);
+});
+
 test('findTokenMatches stays linear on a text with many private key headers', () => {
   const header = `const a = "${PEM_HEADER}";\n`;
   const start = performance.now();

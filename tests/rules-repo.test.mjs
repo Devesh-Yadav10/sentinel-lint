@@ -1758,3 +1758,31 @@ test('repo/python-subprocess-shell-true still reports a conditional shell=True',
   });
   assert.deepEqual(byRule(result, 'repo/python-subprocess-shell-true').map((hit) => hit.line), [2, 3]);
 });
+
+test('repo/dangerous-html-sink skips code that only reads dangerouslySetInnerHTML', async (t) => {
+  const reported = async (lines) => {
+    const result = await scanTree(t, { 'a.jsx': `${lines.join('\n')}\n// end\n` });
+    return byRule(result, 'repo/dangerous-html-sink').map(({ line }) => lines[line - 1]);
+  };
+  assert.deepEqual(await reported([
+    'if (props.dangerouslySetInnerHTML != null) warn();',
+    'if (props?.dangerouslySetInnerHTML === saved) warn();',
+    'if (rest.dangerouslySetInnerHTML) warn();',
+    'const html = props.dangerouslySetInnerHTML.__html;',
+    "const html = props.dangerouslySetInnerHTML?.['__html'] ?? other;",
+    'const f = (p) => p.dangerouslySetInnerHTML == null && done();',
+  ]), []);
+  const kept = [
+    'const a = <div dangerouslySetInnerHTML={{ __html: html }} />;',
+    'const a = <div dangerouslySetInnerHTML={props.dangerouslySetInnerHTML} />;',
+    "const a = h('div', { dangerouslySetInnerHTML: { __html: html } });",
+    "const a = h('div', { dangerouslySetInnerHTML });",
+    'const a = <div {...dangerouslySetInnerHTML} />;',
+    'props.dangerouslySetInnerHTML = { __html: html };',
+    'props.dangerouslySetInnerHTML ??= { __html: html };',
+    'props . dangerouslySetInnerHTML = { __html: html };',
+    'props.dangerouslySetInnerHTML.__html = html;',
+    "props.dangerouslySetInnerHTML['__html'] += html;",
+  ];
+  assert.deepEqual(await reported(kept), kept);
+});

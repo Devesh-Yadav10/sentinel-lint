@@ -404,6 +404,10 @@ function isPlainHtmlAssignment(text, start) {
   }
 }
 
+// Behind "props.dangerouslySetInnerHTML": a value for it or for a part of it.
+// Everything else only reads the property. The end of the text is not known.
+const WRITE_BEHIND_RE = /^(?:\s*(?:\?\.|\.)\s*[\w$]+|\s*\[[^\]]{0,100}\])*\s*(?:(?:\+|\?\?|\|\||&&)?=(?![=>])|$)/;
+
 const dangerousHtmlSink = defineRule({
   id: 'repo/dangerous-html-sink',
   title: 'Code writes untrusted data into an HTML sink',
@@ -436,6 +440,7 @@ const dangerousHtmlSink = defineRule({
     const findings = [];
     const seen = new Set();
     let assignmentSource;
+    const isRead = (sink, start, end) => sink === sinks[0] && /[^.]\.$/.test(masked.slice(Math.max(0, start - 2), start)) && !WRITE_BEHIND_RE.test(masked.slice(end, end + 200));
     for (const sink of sinks) {
       sink.regex.lastIndex = 0;
       let match = sink.regex.exec(masked);
@@ -447,7 +452,7 @@ const dangerousHtmlSink = defineRule({
             continue;
           }
         }
-        if (!seen.has(match.index)) {
+        if (!seen.has(match.index) && !isRead(sink, match.index, sink.regex.lastIndex)) {
           seen.add(match.index);
           const { line, column } = positionAt(masked, match.index);
           findings.push({
