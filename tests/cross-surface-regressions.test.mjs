@@ -3370,6 +3370,56 @@ test('a certain truncating redirection replaces previously tracked file contents
   }
 });
 
+test('an emptied file gets its finding back when a later command may write it', () => {
+  const run = (script) => events('echo "$TAINTED" > fixture.sh\n' + script + '\nbash fixture.sh').filter(({ kind }) => kind === 'shell-input');
+  for (const later of [
+    'cp saved.sh fixture.sh',
+    'dd if=saved.sh of=fixture.sh',
+    'rsync saved.sh fixture.sh',
+    'cp other/fixture.sh .',
+    'cp -t . other/fixture.sh',
+    'git checkout -- fixture.sh',
+    'git checkout .',
+    'tar xf saved.tar',
+    'python3 generate.py',
+    'cat saved.sh > fixture.sh',
+    'cat saved.sh > link',
+    'cat saved.sh | tee fixture.sh',
+    '{ cat saved.sh; } > fixture.sh',
+    'if cp saved.sh fixture.sh; then :; fi',
+    '( cp saved.sh fixture.sh )',
+    'eval "cp saved.sh fixture.sh"',
+    'echo "$(cp saved.sh fixture.sh)"',
+    'value=$(echo "$TAINTED" > fixture.sh)',
+    'cat <<EOF\n$(cp saved.sh fixture.sh)\nEOF',
+    'exec 3>> fixture.sh\ncat saved.sh >&3',
+    'bash other.sh',
+    'cd other',
+  ]) assert.ok(run(': > fixture.sh\n' + later).length > 0, later);
+
+  for (const script of [
+    'exec 3>> fixture.sh\n: > fixture.sh\necho "$TAINTED" >&3',
+    'exec 3>> fixture.sh\nvalue=$(cat fixture.sh)\n: > fixture.sh\necho "$value" >&3',
+    'value=$(cat fixture.sh)\n: > fixture.sh\nsed -i "1i $value" fixture.sh',
+    ': > fixture.sh\nfor i in 1 2; do bash fixture.sh; cp saved.sh fixture.sh; done',
+    ': > fixture.sh\nrun() { bash fixture.sh; }\ncp saved.sh fixture.sh\nrun',
+    ": > fixture.sh\nbash -c 'cp saved.sh fixture.sh; bash fixture.sh'",
+    ': > fixture.sh\nbash fixture.sh "$(cp saved.sh fixture.sh)"',
+    ': > fixture.sh\nbash fixture.sh < <(cp saved.sh fixture.sh)',
+  ]) assert.ok(run(script).length > 0, script);
+
+  for (const later of [
+    'chmod +x fixture.sh',
+    'bash fixture.sh',
+    '. fixture.sh',
+    'cat fixture.sh',
+    'mkdir -p other\nexport NAME=value',
+    'if [ -s fixture.sh ]; then echo "$value"; fi',
+    'echo "$value" > /dev/null 2>&1',
+    'cp saved.sh fixture.sh\n: > fixture.sh',
+  ]) assert.deepEqual(run(': > fixture.sh\n' + later), [], later);
+});
+
 test('a possible truncation or a new tainted write keeps the file finding', () => {
   for (const overwrite of [
     ': >> fixture.sh',
@@ -3495,7 +3545,165 @@ test('stdout follows a shell-allocated descriptor from earlier in the same comma
     'cat {fd}>fixture.sh >&$fd >other.txt',
   ]) assert.deepEqual(run(command), [], command);
 
-  assert.deepEqual(events('exec {fd}>fixture.sh\necho "$TAINTED" >&$fd\nbash fixture.sh'), []);
+});
+
+const runsFixture = (script) => events(script + '\nbash fixture.sh').some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash');
+
+test('an unquoted here-document brings its expansions into a script file', () => {
+  for (const script of [
+    'cat > fixture.sh <<EOF\n$TAINTED\nEOF',
+    'cat >> fixture.sh <<EOF\n${TAINTED}\nEOF',
+    'cat <<EOF > fixture.sh\necho fixed\n$TAINTED\nEOF',
+    'cat > fixture.sh <<-EOF\n\t$TAINTED\n\tEOF',
+    'cat > fixture.sh <<EOF\n$(echo "$TAINTED")\nEOF',
+    'tee fixture.sh <<EOF\n$TAINTED\nEOF',
+    'cat <<EOF | tee fixture.sh\n$TAINTED\nEOF',
+    'sed s/a/b/ > fixture.sh <<EOF\n$TAINTED\nEOF',
+    'cat > fixture.sh <<FIRST <<LAST\nfixed\nFIRST\n$TAINTED\nLAST',
+    'exec 3<<EOF\n$TAINTED\nEOF\ncat <&3 > fixture.sh',
+  ]) assert.ok(runsFixture(script), script);
+
+  for (const script of [
+    "cat > fixture.sh <<'EOF'\n$TAINTED\nEOF",
+    'cat > fixture.sh <<"EOF"\n$TAINTED\nEOF',
+    'cat > fixture.sh <<EOF\necho fixed\nEOF',
+    'cat > fixture.sh <<EOF\n\\$TAINTED\nEOF',
+    'cat > notes.txt <<EOF\n$TAINTED\nEOF\necho fixed > fixture.sh',
+    'cat > fixture.sh <<EOF\n$TAINTED\nEOF\ncat > fixture.sh <<EOF\necho fixed\nEOF',
+    'cat > fixture.sh <<FIRST <<LAST\n$TAINTED\nFIRST\nfixed\nLAST',
+    'cat > fixture.sh <<EOF 3<<OTHER\nfixed\nEOF\n$TAINTED\nOTHER',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+});
+
+test('a here-document is input like a pipe for a program that runs it', () => {
+  for (const script of ['python3 - <<EOF\nprint("$TAINTED")\nEOF', 'node <<EOF\n$TAINTED\nEOF', 'read -r V <<EOF\n$TAINTED\nEOF\neval "$V"']) {
+    assert.equal(events(script).length, 1, script);
+  }
+  for (const script of ["python3 - <<'EOF'\nprint(1)\nEOF", 'python3 tool.py <<EOF\n$TAINTED\nEOF', 'grep -c x <<EOF\n$TAINTED\nEOF', 'cat <<EOF\n$TAINTED\nEOF']) {
+    assert.deepEqual(events(script), [], script);
+  }
+});
+
+test('output follows a descriptor that an earlier exec or a block opened', () => {
+  for (const script of [
+    'exec 3> fixture.sh\necho "$TAINTED" >&3',
+    'exec 3>> fixture.sh\necho "$TAINTED" >&3\nexec 3>&-',
+    'exec 3<> fixture.sh\necho "$TAINTED" >&3',
+    'exec {fd}> fixture.sh\necho "$TAINTED" >&$fd',
+    '{ echo "$TAINTED" >&3; } 3> fixture.sh',
+    'exec 3> fixture.sh\n{ echo "$TAINTED"; } >&3',
+    'exec 3> fixture.sh\nexec 4>&3 3>&-\necho "$TAINTED" >&4',
+    'exec 3> fixture.sh\nexec >&3\necho "$TAINTED"',
+    'exec 3> fixture.sh\necho "$TAINTED" > /dev/fd/3',
+    'exec 3> fixture.sh\necho "$TAINTED" | tee /dev/fd/3',
+    'exec 3> fixture.sh\ncat >&3 <<EOF\n$TAINTED\nEOF',
+    'exec 3> fixture.sh\nif test -n "$FLAG"; then exec 3>&-; fi\necho "$TAINTED" >&3',
+    'open() { exec 3> fixture.sh; }\nopen\necho "$TAINTED" >&3',
+    '( exec 3> fixture.sh; echo "$TAINTED" >&3 )',
+  ]) assert.ok(runsFixture(script), script);
+
+  for (const script of [
+    'exec 3> fixture.sh\nexec 3>&-\necho "$TAINTED" >&3',
+    'exec 3> fixture.sh\nexec 3> notes.txt\necho "$TAINTED" >&3',
+    'exec 3> fixture.sh\necho "$TAINTED" >&3 3> notes.txt >&3',
+    'exec 3> fixture.sh\n{ echo "$TAINTED" >&3; } 3> notes.txt',
+    'exec 3> fixture.sh\necho fixed >&3\necho "$TAINTED" >&4',
+    'exec 3> fixture.sh\necho "$TAINTED"',
+    'exec {fd}> fixture.sh\nexec {fd}>&-\necho "$TAINTED" >&$fd',
+    'exec 3>&1 > fixture.sh\nexec >&3 3>&-\necho "$TAINTED"',
+    '( exec 3> fixture.sh )\necho "$TAINTED" >&3',
+    '{ echo fixed; } 3> fixture.sh\necho "$TAINTED" >&3',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+});
+
+test('a substitution reads a file through a redirection', () => {
+  for (const read of ['$(<notes.txt)', '$(< "notes.txt")', '$(cat < notes.txt)', '$(tr a b < notes.txt)', '`<notes.txt`']) {
+    for (const use of ['value=' + read + '\nbash -c "$value"', 'eval "' + read + '"']) {
+      assert.ok(events('echo "$TAINTED" > notes.txt\n' + use).length > 0, use);
+      assert.deepEqual(events('echo "$TAINTED" > other.txt\n' + use), [], use);
+    }
+  }
+  assert.deepEqual(events('echo "$TAINTED" > notes.txt\nvalue=$(<notes.txt)\necho "$value"'), []);
+  assert.ok(runsFixture('echo "$TAINTED" > notes.txt\nvalue=$(<notes.txt)\ncat > fixture.sh <<EOF\n$value\nEOF'));
+});
+
+test('a function named echo or printf does not hide what its arguments write', () => {
+  for (const script of [
+    'echo() { builtin echo "$@"; }\necho "$TAINTED" > fixture.sh',
+    'echo "$TAINTED" > fixture.sh\necho() { cat fixture.sh; }',
+    'printf() { builtin printf "$@"; }\nprintf "%d" "$TAINTED" > fixture.sh',
+    'printf "%s" "$TAINTED" > fixture.sh\nprintf() { :; }',
+    'echo "$TAINTED" > fixture.sh\necho() { :; }\necho fixed > fixture.sh',
+    // The function can copy its input instead.
+    'echo() { cat; }\necho <<< "$TAINTED" > fixture.sh',
+    'echo() { cat; }\nprintf "%s" "$TAINTED" | echo > fixture.sh',
+    'cat <<< "$TAINTED" > input.txt\nprintf() { cat; }\nprintf fixed < input.txt > fixture.sh',
+  ]) assert.ok(runsFixture(script), script);
+  for (const script of ['echo() { builtin echo "$@"; }\necho fixed > fixture.sh', 'echo() { builtin echo "$@"; }\necho "$TAINTED"']) {
+    assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+  }
+});
+
+test('a named descriptor can also be the output from before it', () => {
+  for (const script of [
+    'if test -n "$VERBOSE"; then exec {fd}> log.txt; else fd=1; fi\nexec > fixture.sh\necho "$TAINTED" >&$fd',
+    'exec {fd}> log.txt\nexec > fixture.sh\nfd=1\necho "$TAINTED" >&$fd',
+    'exec {fd}> log.txt\necho "$TAINTED" > fixture.sh >&$fd',
+    'exec {fd}> log.txt\n{ echo "$TAINTED" >&$fd; } > fixture.sh',
+    'exec {fd}> fixture.sh\necho "$TAINTED" > log.txt >&$fd',
+  ]) assert.ok(runsFixture(script), script);
+});
+
+test('a copy of the original output ends what a descriptor had open', () => {
+  for (const script of [
+    'exec 3> fixture.sh\nexec 3>&1\necho "$TAINTED" >&3',
+    'exec 3> fixture.sh\n{ echo "$TAINTED" >&3; } 3>&1',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+  for (const script of [
+    'exec 3> fixture.sh\nif test -n "$FLAG"; then exec 3>&1; fi\necho "$TAINTED" >&3',
+    'exec > fixture.sh\nexec 3>&1\necho "$TAINTED" >&3',
+  ]) assert.ok(runsFixture(script), script);
+});
+
+test('a here-document does not hide a script on another descriptor', () => {
+  const file = 'echo "$TAINTED" > tool.py\n';
+  for (const script of [
+    file + 'exec 3< tool.py\npython3 /dev/fd/3 <<EOF\nfixed\nEOF',
+    file + "exec 3< tool.py\npython3 /dev/fd/3 <<'EOF'\nfixed\nEOF",
+    file + 'python3 /dev/fd/3 3< tool.py <<EOF\nfixed\nEOF',
+    file + 'run() { bash /dev/fd/3; }\nexec 3< tool.py\nrun <<EOF\nfixed\nEOF',
+  ]) assert.ok(events(script).some(({ kind }) => kind === 'shell-input'), script);
+  for (const script of [
+    'exec 3< tool.py\npython3 /dev/fd/3 <<EOF\nfixed\nEOF',
+    "echo \"$TAINTED\" | python3 - <<'EOF'\nfixed\nEOF",
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('text written to a descriptor path is found under that path too', () => {
+  for (const script of [
+    'exec 3<> notes.txt\necho "$TAINTED" > /dev/fd/3\nbash < /dev/fd/3',
+    'exec 3<> notes.txt\necho "$TAINTED" | tee /dev/fd/3\nbash < /dev/fd/3',
+    '{ echo "$TAINTED" > /dev/fd/3; bash < /dev/fd/3; } 3<> notes.txt',
+    'echo "$TAINTED" > /dev/fd/3\nbash < /dev/fd/3',
+    'exec 3<> notes.txt\necho "$TAINTED" > /dev/fd/3\ncp /dev/fd/3 fixture.sh\nbash fixture.sh',
+    'exec 3<> fixture.sh\necho "$TAINTED" > /dev/fd/3\nbash fixture.sh',
+  ]) assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+});
+
+test('a filter that names its files does not read a redirected one', () => {
+  const run = (command) => events('echo "$TAINTED" > notes.txt\nvalue=$(' + command + ' < notes.txt)\neval "$value"');
+  for (const command of ['cat fixed.txt', 'cat -- fixed.txt', 'sort fixed.txt', 'sed s/a/b/ fixed.txt', 'grep -v a fixed.txt other.txt']) {
+    assert.deepEqual(run(command), [], command);
+  }
+  for (const command of ['cat -', 'cat fixed.txt -', 'cat /dev/stdin', 'cat "$FILE"', 'sort -r', 'sort -t , -k 2', 'head -n 1', 'sed s/a/b/', 'grep -v a', 'cut -d " " -f 1', 'awk 1', 'tr a b']) {
+    assert.ok(run(command).length > 0, command);
+  }
+});
+
+test('running out of work inside tee keeps the findings from before it', () => {
+  const opened = Array.from({ length: 200 }, (_, index) => `test -f a && exec 3>> log${index}`).join('\n');
+  const script = `bash -c "$TAINTED"\n${opened}\necho "$TAINTED" | tee${' /dev/fd/3'.repeat(200)}`;
+  assert.ok(events(script).some(({ consumer }) => consumer === 'bash'));
 });
 
 test('an unknown stdout descriptor keeps the file from before it', () => {

@@ -4,14 +4,26 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
-### Added
+### Fixed
 
-- Added `terraform/docdb-unencrypted-cluster`, which reports a DocumentDB cluster that sets `storage_encrypted = false`. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#212](https://github.com/draarivpatel-ui/sentinel-lint/pull/212).
-- Added `terraform/redshift-publicly-accessible`, which reports a Redshift cluster that sets `publicly_accessible = true`. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#209](https://github.com/draarivpatel-ui/sentinel-lint/pull/209).
+- `actions/expression-dataflow` no longer reports a script file that is surely emptied before it runs, as in `: > file`, `> file` or `{ echo fixed; } > file`. The finding comes back when a later command is not known to leave the file alone, as the old text can be in a variable or a copy. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#221](https://github.com/draarivpatel-ui/sentinel-lint/pull/221).
+
+## [0.14.1] - 2026-12-26
 
 ### Fixed
 
-- `actions/expression-dataflow` stops tracking old script text after a certain truncation, such as `: > file`, `> file` or `{ echo fixed; } > file`. It keeps the finding when the old text can remain or be copied back. Fixes [#207](https://github.com/draarivpatel-ui/sentinel-lint/issues/207).
+- `actions/expression-dataflow` follows untrusted text into a script file in four more ways: an unquoted here-document (`cat > f.sh <<EOF`), a descriptor opened by an earlier `exec` or by a block (`exec 3> f.sh`, then `echo "$T" >&3`), a file read with `$(<file)` or `$(cat < file)`, and `echo` or `printf` in a script that defines a function with that name. An unquoted here-document is now also checked as the input of a program that runs it, as in `python3 - <<EOF`. Found and fixed by [@thecodeworm](https://github.com/thecodeworm).
+
+## [0.14.0] - 2026-12-26
+
+### Added
+
+- Added `terraform/redshift-unencrypted-cluster`, which reports a Redshift cluster that sets `encrypted = false`. Contributed by [@Kartikey22196](https://github.com/Kartikey22196) in [#220](https://github.com/draarivpatel-ui/sentinel-lint/pull/220).
+- Added `terraform/docdb-unencrypted-cluster`, which reports a DocumentDB cluster that sets `storage_encrypted = false`. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#212](https://github.com/draarivpatel-ui/sentinel-lint/pull/212).
+- Added `terraform/redshift-publicly-accessible`, which reports a Redshift cluster that sets `publicly_accessible = true`. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#209](https://github.com/draarivpatel-ui/sentinel-lint/pull/209).
+- Added `repo/python-verify-false`, which reports `requests` and `httpx` calls with `verify=False`, which turns off the check of TLS certificates. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#103](https://github.com/draarivpatel-ui/sentinel-lint/pull/103).
+
+### Fixed
 
 - `terraform/open-security-group-ingress` reads ingress rules that are written as a list, `ingress = [{ ... }]`, and reports each open object. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#214](https://github.com/draarivpatel-ui/sentinel-lint/pull/214).
 - `actions/expression-dataflow` now reports `tar "${files[@]}"` when Bash has already split an untrusted value in `files=($CHANGED_FILES)`. Quoting the array at that point does not put the words back together.
@@ -353,7 +365,9 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.0...v0.14.1
+[0.14.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.2...v0.13.0
 [0.12.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.0...v0.12.1
