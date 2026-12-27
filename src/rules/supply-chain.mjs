@@ -149,10 +149,9 @@ const GIT_ADDRESSES = [
 
 /** True when a full commit names the code, so that a branch or tag that moves cannot change it. */
 function isPinnedToCommit(spec) {
-  const [source, commit, ...rest] = spec.split('#');
   // npm reads capital letters and "commit=..." as the name of a branch or tag.
-  if (rest.length > 0 || !/^[0-9a-f]{40}$/.test(commit ?? '')) return false;
-  return GIT_ADDRESSES.some((address) => address.test(source));
+  const [, source] = /^([^#]*)#[0-9a-f]{40}$/.exec(spec) ?? [];
+  return source !== undefined && GIT_ADDRESSES.some((address) => address.test(source));
 }
 
 /**
