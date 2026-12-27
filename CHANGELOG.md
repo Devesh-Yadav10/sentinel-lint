@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-27
+
 ### Changed
 
 - `actions/script-injection`, `actions/github-script-injection`, `actions/env-file-injection` and `actions/expression-dataflow` tell text that anyone can write from workflow and action inputs that only the project itself sets. Those are now a `warning` with a note that says why. The calls in the repository are followed for this. An input that gets, for example, a pull request title or a step output from one of them keeps the severity of the rule, and the note names the file and line of the call. So does an input of a workflow that a script here starts with `gh workflow run` or the API, also when that script is in a folder without findings such as `build`, and everything when a workflow was not read, for example because it is excluded. With `--fail-on error`, or `fail-on: high` in the GitHub Action, the warnings no longer fail the build. Name the rule in the config, as in `"actions/script-injection": "critical"`, to keep one severity for all. Baselines stay valid.
@@ -394,7 +396,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...v0.14.0
