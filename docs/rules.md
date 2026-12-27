@@ -2339,6 +2339,40 @@ A new cluster without the setting is not encrypted either, because the default o
 the AWS provider is `false`. This rule does not report that, so write the setting
 down there.
 
+## terraform/neptune-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_neptune_cluster` resources that explicitly set
+`storage_encrypted = false`. The cluster data and snapshots are then stored
+without encryption at rest, which can expose sensitive graph data if the
+underlying storage is accessed without authorization.
+
+```hcl
+# finding
+resource "aws_neptune_cluster" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_neptune_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true` when creating the cluster. An existing
+unencrypted cluster cannot be encrypted in place; create an encrypted
+replacement and migrate its data. When the setting changes on an existing
+cluster, Terraform plans to delete the cluster and create a new one, so read the
+plan before you apply it. The string `"false"` counts too, because Terraform
+reads it as `false`. Comments, strings and heredoc text are skipped. Only direct
+attributes of `aws_neptune_cluster` resources are checked, and variables are not
+resolved. Findings are capped at 100 per file.
+
+A new cluster without the setting is not encrypted either, because the default of
+the AWS provider is `false`. This rule does not report that, so write the setting
+down there.
+
 ## terraform/rds-publicly-accessible
 
 Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
