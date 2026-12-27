@@ -7,6 +7,12 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Fixed
 
 - `actions/expression-dataflow` no longer reports a script file that is surely emptied before it runs, as in `: > file`, `> file` or `{ echo fixed; } > file`. The finding comes back when a later command is not known to leave the file alone, as the old text can be in a variable or a copy. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#221](https://github.com/draarivpatel-ui/sentinel-lint/pull/221).
+- `--format agent` keeps new findings when there are more than 50 groups and leaves out known ones from the baseline first. The number of findings that are not shown is right.
+- A finding that a rule reports twice at the same place counts once when an ignore comment hides it.
+- The reported range of a hidden Unicode tag covers the whole character.
+- `--fix-dry-run` and `preview_fix` no longer promise a fix for a symbolic link or for a workflow that is not valid UTF-8, because `--fix` does not write those files.
+- `--changed` does not count a file that was only converted from CRLF to LF on disk.
+- An MCP `initialize` request without a protocol version gets an error and no longer resets a session that works.
 
 ## [0.14.1] - 2026-12-26
 
