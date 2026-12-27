@@ -2276,6 +2276,19 @@ class WrittenFiles {
     this.fixedValue = outer?.fixedValue;
     this.byName = new Map();
     this.byPath = new Map();
+    this.textByPath = new Map();
+  }
+
+  /** The fixed text of a file, as pieces that point to the one before. */
+  text(name) {
+    const path = filePath(this.folder.path, name, this.fixedValue);
+    let files = this;
+    while (files !== null && !files.textByPath.has(path)) files = files.outer;
+    return files?.textByPath.get(path) ?? null;
+  }
+
+  setText(name, piece) {
+    this.textByPath.set(filePath(this.folder.path, name, this.fixedValue), piece);
   }
 
   named(name) {
@@ -2305,7 +2318,8 @@ class WrittenFiles {
 
   /** Files outlive the substitution or the shell that wrote them. Whether that one ran is not known. */
   passOn(context) {
-    if (!chargeAnalysisWork(context, this.byPath.size)) return;
+    if (!chargeAnalysisWork(context, this.byPath.size + this.textByPath.size)) return;
+    for (const [path, piece] of this.textByPath) if (piece !== null) this.outer?.textByPath.set(path, piece);
     for (const [path, use] of this.byPath) if (use !== undefined) this.outer?.byPath.set(path, strongerUse(this.outer.at(path), use));
   }
 }
@@ -4066,7 +4080,7 @@ function shellInputSource(words, { commandName, baseName, effectiveIndex }) {
     if (INPUT_FILES.has(text)) return { fd: 0 };
     if (fd !== null) return { fd };
     if (text === null && namesUnknownFd(words[index])) return { fdUnknown: true };
-    if (!isShell || text === null || !/^[-+]/.test(text)) return { file: fileKey(words[index]) };
+    if (!isShell || text === null || !/^[-+]/.test(text)) return { file: fileKey(words[index]), index };
     if (text === '-' || text === '--') {
       if (index + 1 >= words.length) return { stdin: true };
       const next = staticWordText(words[index + 1]);
@@ -4074,7 +4088,7 @@ function shellInputSource(words, { commandName, baseName, effectiveIndex }) {
       const nextFd = fdFileNumber(next);
       if (nextFd !== null) return { fd: nextFd };
       if (next === null && namesUnknownFd(words[index + 1])) return { fdUnknown: true };
-      return { file: fileKey(words[index + 1]) };
+      return { file: fileKey(words[index + 1]), index: index + 1 };
     }
     if (/^-[A-Za-z]*c/.test(text)) return null;
     if (/^-[A-Za-z]*s/.test(text)) return { stdin: true };
@@ -4346,14 +4360,40 @@ function maySetNoclobber(words, commandIndex) {
   return false;
 }
 
+/** The fixed text that echo, printf, or cat and tee with a quoted here-document write, or null. */
+function fixedOutputText(command, words, { baseName, effectiveIndex }, context) {
+  if (!ARGUMENT_COPIES.has(baseName)) {
+    if (baseName !== 'cat' && baseName !== 'tee') return null;
+    let heredoc = null;
+    for (const [index, item] of command.entries()) {
+      if (inputRedirection(command, index, item)?.fd === 0) heredoc = null;
+      if (item.type === 'redirection-operator' && redirectionFdBefore(command, index) === 0) heredoc = context.heredocsByOperator.get(item.token.start) ?? heredoc;
+    }
+    if (heredoc === null || heredoc.expands || heredoc.shellFed) return null;
+    return { text: context.script.slice(heredoc.bodyStart, heredoc.contentEnd), start: heredoc.baseOffset + heredoc.bodyStart };
+  }
+  let args = words.slice(effectiveIndex + 1);
+  if (!args.every(isFixedWord)) return null;
+  if (baseName === 'echo') while (/^-[neE]+$/.test(staticWordText(args[0]) ?? '')) args = args.slice(1);
+  else if (/^%[sb](?:\\n)?$/.test(staticWordText(args[0]) ?? '')) args = args.slice(1);
+  else if (args.length !== 1 || /%/.test(staticWordText(args[0]))) return null;
+  // The blank keeps the places of the text behind a line break.
+  const text = args.map((word) => staticWordText(word).replace(/\\n/g, ' \n')).join(baseName === 'echo' ? ' ' : '\n');
+  return args.length === 0 ? null : { text, start: args[0].parts[0]?.start ?? args[0].start };
+}
+
 /** Remember what a command such as `cat input > file` or `tee file` put into a file. */
 function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclobber, preCommandState, state, context) {
   const { candidates, identityCertain } = command.classification;
+  // The shell empties the file, whatever the command is.
+  for (const { text, append, force } of stdoutTargets) if (!append && (force || !noclobber) && command.executionCertain === true) state.files.setText(text, null);
   const copy = candidates.find(({ baseName }) => /^(?:cp|mv|ln|install)$/.test(baseName));
   if (copy !== undefined) {
     const files = words.slice(copy.effectiveIndex + 1).map(fileKey).filter((text) => !text.startsWith('-'));
     const use = files.length === 2 ? state.getFile(files[0]) : null;
     if (use !== null && use !== undefined) state.setFile(files[1], use);
+    const fixedText = files.length === 2 ? state.files.text(files[0]) : null;
+    if (files.length === 2 && (fixedText !== null || command.executionCertain === true)) state.files.setText(files[1], fixedText);
     return;
   }
   const candidate = candidates.find(({ baseName }) => INPUT_COPIES.has(baseName) || DATA_READERS.has(baseName));
@@ -4377,8 +4417,17 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
     if (outputUse !== null && format === 'quoted') outputUse = { ...outputUse, shellQuoted: true };
     if (redefined) outputUse = strongerUse(outputUse, inputUse);
   }
+  if (candidate.baseName === 'tee' && !redefined && command.executionCertain === true && !words.some((word) => /^-(?:\w*a|-append)/.test(staticWordText(word) ?? ''))) {
+    for (const { text } of teeTargets(words, candidate.effectiveIndex)) if (fdFileNumber(text) === null) state.files.setText(text, null);
+  }
+  const fixedText = redefined || context.writtenScripts === null ? null : fixedOutputText(command, words, candidate, context);
   for (const { text, append, force } of targets) {
     const replaces = !redefined && (copies || printsArguments) && identityCertain === true && command.executionCertain === true && !append && (force || !noclobber);
+    // A write that may not happen leaves the text from before, so both count.
+    if (fixedText !== null) {
+      const before = state.files.text(text);
+      state.files.setText(text, { ...fixedText, before, expands: before?.expands === true || /[$`]/.test(fixedText.text) });
+    }
     if (outputUse === null || outputUse === undefined) {
       if (replaces && (copies || fixedOutput)) state.deleteFile(text);
       continue;
@@ -4597,6 +4646,7 @@ function analyzeNestedShellCode(word, state, events, context, shell) {
     taintClearingEnabled: context.taintClearingEnabled,
     fdInputs: context.fdInputs,
     unproven: context.unproven,
+    writtenScripts: context.writtenScripts,
     streamIsData: false,
     bashArrays: shell === null ? context.bashArrays : commandBaseName(shell) === 'bash',
     doubleBrackets: shell === null ? context.doubleBrackets : DOUBLE_BRACKET_SHELLS.has(commandBaseName(shell)),
@@ -4737,6 +4787,59 @@ function setsLastWord(command, words) {
 function noteTaintAdditionForCommand(command, name) {
   for (let frame = command.groupFrame ?? null; frame !== null && frame !== undefined; frame = frame.parentGroup ?? null) {
     frame.clears.delete(name);
+  }
+}
+
+// Places in the text of a written script start here, so they differ from places in the script around it.
+const WRITTEN_TEXT_OFFSET = 1e9;
+const SHEBANG_RE = /^#!\s*(?:\S*\/env\s+(?:-\S+\s+)*)?(\S+)/;
+
+/**
+ * Report the uses in a script file that this script wrote as fixed text, as
+ * in `echo '$T' > f.sh; bash f.sh`. They are judged like those in
+ * `bash -c '...'`, with the names that a new shell gets from this one.
+ */
+function analyzeWrittenScript(words, commandIndex, file, state, events, context) {
+  const { writtenScripts } = context;
+  const last = writtenScripts === null ? null : state.files.text(file.name);
+  if (last === null || !last.expands) return;
+  const { budget, exported, seen } = writtenScripts;
+  const pieces = [];
+  for (let piece = last; piece !== null && spendBudget(budget); piece = piece.before) pieces.push(piece);
+  pieces.reverse();
+  const code = pieces.map(({ text }) => text).join('\n');
+  const program = commandBaseName(staticWordText(words[commandIndex]));
+  const shell = file.direct ? commandBaseName(SHEBANG_RE.exec(code)?.[1] ?? 'bash') : POSIX_SHELLS.has(program) ? program : null;
+  if (shell !== null && !POSIX_SHELLS.has(shell)) return;
+  const before = words.slice(0, commandIndex).map((word) => staticWordText(word) ?? '');
+  // sudo and env -i start it without these names.
+  if (before.some((text) => commandBaseName(text) === 'sudo') && !before.some((text) => /^(?:-E|--preserve-env)/.test(text))) return;
+  if (before.some((text) => /^(?:-|-i|--ignore-environment)$/.test(text))) return;
+  let nested = new TaintState(state);
+  if (shell !== null) {
+    nested = nestedShellState(words, file.index - 1, commandIndex, state, context);
+    nested.outer = { get: (name) => (exported.has(name) ? state.get(name) : undefined) };
+  }
+  const found = [];
+  const diagnostics = [];
+  analyzeShellText(code, nested, found, {
+    baseOffset: WRITTEN_TEXT_OFFSET, depth: context.depth + 1, diagnostics, budget, heredocBudget: budget, lexBudget: budget, analysisBudget: budget,
+    fdInputs: context.fdInputs, unproven: [], streamIsData: false, writtenScripts: null,
+    bashArrays: shell === null ? context.bashArrays : shell === 'bash', doubleBrackets: shell === null ? context.doubleBrackets : DOUBLE_BRACKET_SHELLS.has(shell),
+  });
+  if (budget.remaining === 0) noteWorkLimit(context.diagnostics, budget);
+  const place = (offset) => {
+    if (offset === null || offset < WRITTEN_TEXT_OFFSET) return offset;
+    let left = offset - WRITTEN_TEXT_OFFSET;
+    let index = 0;
+    for (; index < pieces.length - 1 && left > pieces[index].text.length; index += 1) left -= pieces[index].text.length + 1;
+    return pieces[index].start + left;
+  };
+  for (const event of found) {
+    const start = place(event.start);
+    if (seen.has(start)) continue;
+    seen.add(start);
+    events.push({ ...event, start, end: place(event.end), copyStart: place(event.copyStart), copyEnd: place(event.copyEnd) });
   }
 }
 
@@ -5026,7 +5129,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
         if (command.executionCertain !== true) for (const text of openOutputs(fd) ?? []) files.add(text);
         if (!chargeAnalysisWork(context, files.size)) return;
         changes.push([fd, files]);
-        if (fd === 1 && !ownShell && command.executionCertain === true) for (const { text, append, force } of targets) if (!append && (force || !noclobber)) state.deleteFile(text);
+        if (fd === 1 && !ownShell && command.executionCertain === true) for (const { text, append, force } of targets) if (!append && (force || !noclobber)) {
+          state.deleteFile(text);
+          state.files.setText(text, null);
+        }
       }
       for (const [fd, files] of changes) {
         // A subshell keeps what it opens to itself.
@@ -5281,9 +5387,11 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (source === null) continue;
       const use = source.file !== undefined ? preCommandState.getFile?.(source.file) : source.stdin === true ? stdinInputUse : inputAtFd(source.fd, source.fdUnknown);
       if (useRank(use) === 3) addEvent(events, use.part, use.provenance, 'shell-input', candidate.commandName);
+      if (source.file !== undefined) analyzeWrittenScript(words, candidate.effectiveIndex, { name: source.file, index: source.index, direct: false }, preCommandState, events, context);
     }
 
     const file = runFile(words, resolved, writes);
+    if (file !== null) analyzeWrittenScript(words, resolved.effectiveIndex, { name: file, index: resolved.effectiveIndex, direct: true }, preCommandState, events, context);
     const fileUse = file === null ? null : state.files.run(file);
     if (useRank(fileUse) === 3) addEvent(events, fileUse.part, fileUse.provenance, 'shell-input', 'the shell');
 
@@ -5296,6 +5404,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (holder !== null) holder.folder = next;
       else if (command.inFunctionBody) bodyFolders.set(command.functionBody, next);
       else scriptFolder = next;
+    }
+
+    if (resolved.commandName === 'export' || (LOCAL_DECLARATIONS.has(resolved.commandName) && /^-\w*x/.test(staticWordText(words[resolved.effectiveIndex + 1]) ?? ''))) {
+      for (const word of words.slice(resolved.effectiveIndex + 1)) context.writtenScripts?.exported.add(assignmentInfo(word)?.name ?? staticWordText(word));
     }
 
     if (LOCAL_DECLARATIONS.has(resolved.commandName)) {
@@ -5527,6 +5639,7 @@ function analyzeShellText(text, initialState, events, options) {
     fdInputs: options.fdInputs,
     unproven: options.unproven,
     noclobber: options.noclobber,
+    writtenScripts: options.writtenScripts,
     streamIsData: options.streamIsData !== false,
     script: text,
     bashArrays: options.bashArrays,
@@ -5559,7 +5672,9 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash', noclob
   const events = [];
   const diagnostics = [];
   const unproven = [];
-  const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, unproven, noclobber, bashArrays: shell === 'bash', doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
+  // The names that another shell gets from this one, and the work for the scripts that this one writes.
+  const writtenScripts = { budget: { remaining: 50000 }, exported: new Set(state.own.keys()), seen: new Set() };
+  const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, unproven, writtenScripts, noclobber, bashArrays: shell === 'bash', doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
   // A here-string that is not certain to be data is reported, unless a use of the same text is.
   for (const { part, provenance } of unproven) {
     if (!events.some((event) => event.sourceEnv === provenance.sourceEnv)) addEvent(events, part, provenance, 'redirection-target', '<<<');

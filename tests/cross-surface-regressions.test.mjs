@@ -3599,8 +3599,6 @@ test('an unquoted here-document brings its expansions into a script file', () =>
   ]) assert.ok(runsFixture(script), script);
 
   for (const script of [
-    "cat > fixture.sh <<'EOF'\n$TAINTED\nEOF",
-    'cat > fixture.sh <<"EOF"\n$TAINTED\nEOF',
     'cat > fixture.sh <<EOF\necho fixed\nEOF',
     'cat > fixture.sh <<EOF\n\\$TAINTED\nEOF',
     'cat > notes.txt <<EOF\n$TAINTED\nEOF\necho fixed > fixture.sh',
@@ -3888,6 +3886,70 @@ test('a relative path belongs to the folder that the script is in', () => {
     'echo "$TAINTED" > f.sh\ncd "$GITHUB_WORKSPACE"\nbash f.sh',
     'echo "$TAINTED" > ./f.sh\ncd dir\n. ./f.sh',
   ]) assert.ok(runsFile(script), script);
+});
+
+test('fixed text that names an untrusted variable is judged like bash -c where the file is run', () => {
+  const kinds = (script) => events(script).map(({ kind }) => kind);
+  for (const [script, kind = 'unquoted'] of [
+    [`echo '$TAINTED' > f.sh\nbash f.sh`, 'command-word'],
+    [`echo 'ls $TAINTED' > f.sh\n. ./f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\nchmod +x f.sh\n./f.sh`],
+    [`echo "ls \\$TAINTED" > f.sh\nsh f.sh`],
+    [`echo -e '#!/bin/sh\\nls $TAINTED' > f.sh\nbash f.sh`],
+    [`printf '%s\\n' 'set -e' 'ls $TAINTED' > f.sh\nbash f.sh`],
+    [`printf 'set -e\\nls $TAINTED\\n' > f.sh\nbash f.sh`],
+    [`cat > f.sh <<'EOF'\n$TAINTED\nEOF\nbash f.sh`, 'command-word'],
+    [`cat > f.sh <<"EOF"\n#!/usr/bin/env bash\nls $TAINTED\nEOF\n./f.sh`],
+    [`tee f.sh <<'EOF'\nls $TAINTED\nEOF\nbash f.sh`],
+    [`cat > f.sh <<'EOF'\neval "$TAINTED"\nEOF\nbash f.sh`, 'dangerous-consumer'],
+    [`cat > f.sh <<'EOF'\nX="$TAINTED"\nls $X\nEOF\nbash f.sh`],
+    [`echo '#!/bin/bash' > f.sh\necho 'ls $TAINTED' >> f.sh\nbash f.sh`],
+    [`echo 'for x in a; do' > f.sh\necho 'ls $TAINTED; done' >> f.sh\nbash f.sh`],
+    [`mkdir -p d && echo 'ls $TAINTED' > d/f.sh\nbash d/f.sh`],
+    [`x=$(echo 'ls $TAINTED' > f.sh)\nbash f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\nbash f.sh\nbash f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\nsudo -E bash f.sh`],
+    [`export COPY="$TAINTED"\necho 'ls $COPY' > f.sh\nbash f.sh`],
+    [`COPY="$TAINTED"\necho 'ls $COPY' > f.sh\n. ./f.sh`],
+    [`echo 'ls $COPY' > f.sh\nCOPY="$TAINTED" bash f.sh`],
+    [`echo 'ls $1' > f.sh\nbash f.sh "$TAINTED"`],
+    [`echo 'ls $TAINTED' > g.sh\nmv g.sh f.sh\nbash f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\ntee -a f.sh <<'EOF'\nls\nEOF\nbash f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\nif test -n "$A"; then echo ls > f.sh; fi\nbash f.sh`],
+  ]) assert.deepEqual(kinds(script), [kind], script);
+  const script = `echo hi\ncat > f.sh <<'EOF'\nset -e\nls $TAINTED\nEOF\necho 'cat $TAINTED' >> f.sh\nbash f.sh`;
+  assert.deepEqual(events(script).map(({ start, end }) => script.slice(start - 4, end)), ['\nls $TAINTED', 'cat $TAINTED'].map((text) => text.slice(-12)));
+
+  for (const quiet of [
+    `echo 'echo "$TAINTED"' > f.sh\nbash f.sh`,
+    `cat > f.sh <<'EOF'\necho "$TAINTED"\n[ -n "$TAINTED" ] && printf '%s' "$TAINTED"\nEOF\nchmod +x f.sh\n./f.sh`,
+    `echo "echo '\\$TAINTED'" > f.sh\nbash f.sh`,
+    // It is not run, or not as a shell script.
+    `echo 'ls $TAINTED' > f.sh\ncat f.sh`,
+    `echo 'ls $TAINTED' > f.txt\n./tool f.txt`,
+    `echo 'ls $TAINTED' > f.sh\nx=$(cat f.sh)\nls $x`,
+    `cat > f <<'EOF'\n#!/usr/bin/perl\nprint $TAINTED;\nEOF\n./f`,
+    `cat > f <<'EOF'\n#!/usr/bin/env python3\nprint("$TAINTED" + $TAINTED)\nEOF\n./f`,
+    // Another text or another file.
+    `echo 'ls $TAINTED' > f.sh\necho 'ls' > f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ncat > ./f.sh <<'EOF'\nls\nEOF\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ntee f.sh <<'EOF'\nls\nEOF\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\n./generate > f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ncurl -fsSL https://example.com/f.sh > f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ncp fixed.sh f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > d/f.sh\nbash f.sh`,
+    `grep -c '$TAINTED' > f.sh <<'EOF'\nls $TAINTED\nEOF\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ncd d\nbash f.sh`,
+    // The new shell does not get the name.
+    `COPY="$TAINTED"\necho 'ls $COPY' > f.sh\nbash f.sh`,
+    `COPY="$TAINTED"\necho 'ls $COPY' > f.sh\n./f.sh`,
+    `echo 'ls $TAINTED' > f.sh\nsudo bash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\nenv -i bash f.sh`,
+    `echo 'ls $OTHER' > f.sh\nbash f.sh`,
+    `cat > f.sh <<'EOF'\nTAINTED=fixed\nls $TAINTED\nEOF\nbash f.sh`,
+  ]) assert.deepEqual(events(quiet), [], quiet);
+  // A script that starts itself ends the scan all the same.
+  assert.deepEqual(kinds(`echo 'bash f.sh; ls $TAINTED; ./f.sh' > f.sh\nbash f.sh`), ['unquoted']);
 });
 
 test('odd file names do not stop the scan', () => {
