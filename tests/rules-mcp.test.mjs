@@ -186,6 +186,15 @@ test('mcp/unpinned-npx-package requires an exact registry version', async (t) =>
     ['some-server@1.2.3 || 2.0.0', 1],
     ['@scope/server@beta', 1],
     ['alias@npm:other@^1.2.3', 1],
+    ['some-server@${VERSION}', 1],
+    ['some-server@${env:VERSION}', 1],
+    ['some-server@${input:version}', 1],
+    ['some-server@${VERSION:-latest}', 1],
+    ['some-server@$env:VERSION', 1],
+    ['@scope/server@1.2.${env:PATCH}', 1],
+    ['alias@npm:other@${env:VERSION}', 1],
+    ['some-server@file:${workspaceFolder}/server', 0],
+    ['some-server@https://${env:HOST}/server-1.2.3.tgz', 0],
   ];
   for (const [spec, expected] of cases) {
     const result = await scanTree(

@@ -56,8 +56,12 @@ export function collectInsecureUrls(text) {
 
 const EXACT_REGISTRY_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
+// `${env:VERSION}`, `${input:version}`, `${VERSION:-latest}` and `$env:VERSION`: the colon is part of the variable, not
+// of a URL or an alias.
+const COLON_VARIABLE = /\$\{[^{}]*\}|\$env:\w+/gi;
+
 export function isPinnedPackageSpec(spec) {
-  const trimmed = String(spec).trim();
+  const trimmed = String(spec).trim().replace(COLON_VARIABLE, () => '$VARIABLE');
   if (trimmed.length === 0) return true;
   if (/^(?:https?:|git\+|file:|\.{1,2}\/|\/)/i.test(trimmed)) return true;
 
