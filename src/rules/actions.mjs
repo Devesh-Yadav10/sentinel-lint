@@ -9,7 +9,7 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
-import { describeExpression, findExpressions, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
+import { describeExpression, findExpressions, joinSources, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
 import { judgeSource } from './input-sources.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
@@ -1218,7 +1218,10 @@ const envFileInjection = defineRule({
         if (target === null) continue;
         const name = target.slice(1).find((group) => group !== undefined).toUpperCase();
         const snippet = found.text.replace(/\s+/g, ' ').trim();
-        addInjection(ctx, model, findings, seen, scalarOffset(node, found.start), found.described,
+        // One finding stands for every value that this command writes.
+        const written = [];
+        for (let index = cursor; index < untrusted.length && untrusted[index].start < unit.end; index += 1) written.push(untrusted[index].described);
+        addInjection(ctx, model, findings, seen, scalarOffset(node, found.start), joinSources(written),
           `Untrusted expression "\${{ ${snippet} }}" is written to GITHUB_${name}. Runner command files must never receive pull request or issue controlled text.`);
       }
     }

@@ -70,6 +70,12 @@ test('an expression that can also print outside text keeps its severity', async 
   }
 });
 
+test('a command that writes several values to GITHUB_ENV is judged by all of them', async (t) => {
+  const severity = async (text) => (await only(t, { [`${FLOW}a.yml`]: flow('  workflow_dispatch:\n  pull_request:', `      - run: echo "A=${text}" >> "$GITHUB_ENV"\n`) }, 'actions/env-file-injection')).severity;
+  assert.equal(await severity('${{ inputs.a }}${{ inputs.b }}'), 'warning');
+  assert.equal(await severity('${{ inputs.a }}${{ github.head_ref }}'), 'critical');
+});
+
 test('env and matrix values keep the source of their text', async (t) => {
   const job = (axis) => `on:\n  workflow_dispatch:\n  pull_request:\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        x: [${axis}]\n    env:\n      A: \${{ matrix.x }}\n    steps:\n      - run: echo "\${{ env.A }}"\n`;
   assert.equal((await only(t, { [`${FLOW}a.yml`]: job("'${{ inputs.a }}', '${{ inputs.b }}'") })).severity, 'warning');
