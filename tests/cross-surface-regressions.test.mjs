@@ -4013,6 +4013,35 @@ test('fixed text behind a truncation can still name an untrusted variable', () =
   assert.deepEqual(events(`echo 'ls $TAINTED' > f.sh\nset -C\n: > f.sh\nbash f.sh`).map(({ kind }) => kind), ['unquoted']);
 });
 
+test('a command in the pattern or the offset of an expansion is read', () => {
+  for (const word of [
+    '${y#$(eval "$TAINTED")}', '"${y%$(eval "$TAINTED")}"', '${y##`eval "$TAINTED"`}', '"${y%%a$(eval "$TAINTED")*}"', '"${y#"$(eval "$TAINTED")"}"',
+    '${y/$(eval "$TAINTED")/z}', '"${y//$(eval "$TAINTED")/z}"', '${y/a/$(eval "$TAINTED")}', '${y:$(eval "$TAINTED")0}', '${y:0:`eval "$TAINTED"`1}',
+    '${y[$(eval "$TAINTED")0]}', '${y[0]#$(eval "$TAINTED")}', '${y^^$(eval "$TAINTED")}', '${1#$(eval "$TAINTED")}', '${@#$(eval "$TAINTED")}',
+    '${y#${z:-$(eval "$TAINTED")}}', '${z:-${y#$(eval "$TAINTED")}}', '${y#${z%$(eval "$TAINTED")}}', '${y#$((1 + $(eval "$TAINTED")))}', '$(echo ${y#$(eval "$TAINTED")})',
+  ]) {
+    for (const script of [`: ${word}`, `x=${word}`, `cat > ${word}`, `cat <<< ${word}`, `[[ ${word} == a ]]`, `a=(${word})`, `cat <<EOF\n${word}\nEOF`]) {
+      assert.deepEqual(events(script).map(({ kind }) => kind).filter((kind) => kind !== 'redirection-target'), ['dangerous-consumer'], script);
+    }
+  }
+  for (const script of ['n=$(( ${n#$(eval "$TAINTED")} + 1 ))', 'n=$(( ${n[$(eval "$TAINTED")0]} + 1 ))']) assert.deepEqual(events(script).map(({ kind }) => kind), ['dangerous-consumer'], script);
+  for (const script of [
+    'echo "$TAINTED" > f.sh\necho "${y%$(bash f.sh)}"',
+    ': "${y%$(echo "$TAINTED" > f.sh)}"\nbash f.sh',
+    'echo "$TAINTED" > f.sh\n: > f.sh\necho "${y%$(cp b f.sh)}"\nbash f.sh',
+  ]) assert.ok(events(script).some(({ kind }) => kind === 'shell-input'), script);
+  for (const script of [
+    'echo "${y#$(echo "$TAINTED")}"',
+    // What the pattern prints is no part of the value.
+    'bash -c "${y#$(echo "$TAINTED")}"',
+    'x="${y%"$(basename "$TAINTED")"}"\neval "$x"',
+    `: "\${y#'$(eval "$TAINTED")'}"`,
+    `: "\${y/'$(eval "$TAINTED")'/z}"`,
+    ': ${y#\\$(eval}',
+    ': "${y#$(date)}" "${y//[^a-z]/}" "${y:1:2}"',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
 test('odd file names do not stop the scan', () => {
   for (const name of ['""', '.', '..', '/', '//', './', '../..', '/..', '~', '"$PWD"', '"$HOME"', '"$PWD/"', '"${PWD:-x}"', '$()', '"$(pwd)"', '*', '{a,b}/f.sh', '$1', '"$@"', '"a\nb"', "$'\\x00'", 'x'.repeat(5000), './'.repeat(5000) + 'f.sh', '../'.repeat(3000) + 'f.sh']) {
     for (const script of [`echo "$TAINTED" > ${name}\nbash ${name}\n${name}`, `cd ${name}\npushd ${name}\npopd\npopd\ncd -\necho "$TAINTED" > f.sh\n./f.sh`, `cd\ncd -\npopd\npushd\npushd +1\ncd a b\ncd -- ${name}`]) {

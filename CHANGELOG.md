@@ -17,6 +17,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `actions/expression-dataflow` reports a script file with untrusted text that is run by its path, as in `echo "$T" > f.sh; chmod +x f.sh; ./f.sh`, also behind `sudo`, `env` or `exec` and as `"$file"`. A name without a slash is looked up on PATH and is not followed. Reported by [@thecodeworm](https://github.com/thecodeworm).
 - `actions/expression-dataflow` follows a script file that is written inside `$(...)`, backticks, `bash -c '...'` or `eval '...'`, as in `x=$(echo "$T" > f.sh); bash f.sh`. Reported by [@thecodeworm](https://github.com/thecodeworm).
 - `actions/expression-dataflow` reads a script file that is written as fixed text and names an untrusted `env` variable, as in `echo 'ls $T' > f.sh; bash f.sh` or `cat > f.sh <<'EOF'`. It is judged like `bash -c 'ls $T'` where the file is run, so `echo "$T"` in the file stays quiet, and so does a variable that is not exported. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `actions/expression-dataflow` reads a command inside the pattern or the offset of an expansion, as in `${y#$(cmd)}`, `${y%$(cmd)}`, `${y/$(cmd)/z}` or `${y:$(cmd)0}`. Bash runs it, also in backticks and nested. Reported by [@thecodeworm](https://github.com/thecodeworm).
 
 ## [0.14.1] - 2026-12-26
 

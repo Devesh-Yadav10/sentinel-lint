@@ -480,6 +480,16 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     }
   }
 
+  /**
+   * The commands in a pattern or an offset, as in `${NAME#$(cmd)}`. They run,
+   * but what they print is no part of the value.
+   */
+  function commandsInOperation(start, end) {
+    if (depth >= 8 || !/\$\(|`/.test(text.slice(start, end))) return undefined;
+    const inner = lexShell(text.slice(start, end), baseOffset + start, depth + 1, diagnostics, budget, { doubleBrackets, word: 'plain' });
+    return inner.flatMap((token) => token.parts).flatMap((part) => (part.kind === 'substitution' ? [part] : [...(part.commands ?? []), ...(part.subscriptCommands ?? [])]));
+  }
+
   while (index < text.length) {
     if (!spendBudget(budget)) {
       noteWorkLimit(diagnostics, budget);
@@ -631,10 +641,13 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
         const { name, end, operator, wordStart } = braced;
         const position = { start: baseOffset + index, end: baseOffset + (end === -1 ? braced.nameEnd : end) };
         const readsWord = end !== -1 && wordStart !== null && depth < 8;
+        const commands = end !== -1 && braced.arrayOperation && (operator === null || operator === '/') ? commandsInOperation(braced.operatorIndex, end - 1) : undefined;
         // ${NAME:+word} never prints NAME itself, only the word.
         if (readsWord && operator === '+') addPart({ kind: 'alternative', ...position });
         else addPart({
           kind: 'var',
+          commands,
+          subscriptCommands: braced.arraySubscript === null ? undefined : commandsInOperation(braced.arraySubscriptStart, braced.arraySubscriptEnd),
           name,
           ...position,
           quoted: quote === '"' ? 'double' : 'unquoted',
@@ -649,7 +662,13 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
           // ${NAME//[!0-9]/} leaves only the digits.
           digits: end !== -1 && DIGITS_ONLY_RE.test(text.slice(braced.operatorIndex, Math.min(end, braced.operatorIndex + 20))),
         });
-        if (readsWord) addWordParts(wordStart, end - 1, operator === '/');
+        if (readsWord) {
+          const added = current.parts.length;
+          addWordParts(wordStart, end - 1, operator === '/');
+          // The text of ${NAME/pattern/text} is in the value, and its commands are read there.
+          const seen = new Set(current.parts.slice(added).map((part) => part.start));
+          if (commands !== undefined) current.parts[added - 1].commands = commands.filter((part) => !seen.has(part.start));
+        }
         index = end === -1 ? braced.nameEnd : end;
         continue;
       }
@@ -2754,8 +2773,8 @@ function printsFixedWords(tokens, context) {
 
 /** Whether the parts of a word hold a command substitution, also inside arithmetic. */
 function runsCommand(parts) {
-  return parts.some((part) => part.kind === 'substitution' &&
-    (part.arithmetic !== true || part.tokens.some((token) => runsCommand(token.parts ?? []))));
+  return parts.some((part) => runsCommand([...(part.commands ?? []), ...(part.subscriptCommands ?? [])]) || (part.kind === 'substitution' &&
+    (part.arithmetic !== true || part.tokens.some((token) => runsCommand(token.parts ?? [])))));
 }
 
 /**
@@ -4570,7 +4589,10 @@ function analyzeArraySubscript(subscript, start, state, events, context, associa
     // An associative subscript is a string key, not an arithmetic expression.
     // Command substitutions written in the key still run; variables in it are data.
     for (const token of tokens) {
-      for (const part of token.parts ?? []) if (part.kind === 'substitution') analyzeSubstitution(part, state, events, { ...context, depth: context.depth + 1 });
+      for (const part of token.parts ?? []) {
+        analyzeOperation(part, state, events, { ...context, depth: context.depth + 1 });
+        if (part.kind === 'substitution') analyzeSubstitution(part, state, events, { ...context, depth: context.depth + 1 });
+      }
     }
     return;
   }
@@ -4629,6 +4651,7 @@ function analyzeArithmetic(tokens, state, events, context) {
       continue;
     }
     for (const part of token.parts) {
+      analyzeOperation(part, state, events, context);
       if (part.kind === 'substitution') analyzeSubstitution(part, state, events, context, true);
       if (part.name !== undefined) use(part);
       put(part.kind === 'literal' && part.name === undefined ? part.text : '$', part.start);
@@ -4657,6 +4680,11 @@ function analyzeSubstitution(part, state, events, context, arithmeticOperand = f
       !events.slice(before).some((event) => event.start === found.part.start)) {
     addEvent(events, found.part, found.provenance, 'test-expansion');
   }
+}
+
+/** The commands in `${NAME#$(cmd)}` and the like. The caller can read the subscript on its own. */
+function analyzeOperation(part, state, events, context, readsSubscript = true) {
+  for (const command of [...(readsSubscript ? part.subscriptCommands ?? [] : []), ...(part.commands ?? [])]) analyzeSubstitution(command, state, events, { ...context, streamIsData: false });
 }
 
 function analyzeNestedShellCode(word, state, events, context, shell) {
@@ -5225,6 +5253,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
 
       if (item.type === 'redirection-target') {
         for (const part of word.parts) {
+          analyzeOperation(part, stateWithLiveAssignments(preCommandState, visible), events, context);
           if (part.kind === 'substitution') {
             analyzeSubstitution(part, stateWithLiveAssignments(preCommandState, visible), events, { ...context, streamIsData: false });
             const use = printedHeredocUse(part, preCommandState, context);
@@ -5245,6 +5274,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (word.arithmetic === true) continue;
 
       for (const part of word.parts) {
+        analyzeOperation(part, stateWithLiveAssignments(preCommandState, visible), events, context, false);
         if (part.kind === 'substitution') {
           const arithmetic = (testRoles ?? shTestRoles)?.get(wordIndex) === 'arith-operand';
           analyzeSubstitution(part, stateWithLiveAssignments(preCommandState, visible), events,
@@ -5620,6 +5650,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         context.scannedHeredocs.add(heredoc.operatorStart);
         scanOneHeredoc(context.script, heredoc, state, events, context);
         for (const part of heredoc.shellFed ? [] : heredoc.parts) {
+          analyzeOperation(part, state, events, context);
           if (part.kind === 'substitution') analyzeSubstitution(part, state, events, context);
         }
       }
