@@ -1434,3 +1434,15 @@ test('a file with a name from a variable is emptied like any other', () => {
   runs(['set -o noclobber; : > "$file"; bash "$file"', 'file=g.sh; : > "$file"; file=f.sh; bash "$file"', 'x || : > "$file"; bash "$file"', '(file=g.sh; : > "$file"); bash "$file"', 'f() { local file=g.sh; : > "$file"; }; f; bash "$file"', 'cd x; : > "$file"; cd ..; bash "$file"', ': > "$other"; bash "$file"', `: > "$file"; echo "$T" >> "$file"; bash "$file"`].map((rest) => file + rest));
   runs(['echo "$T" > "$RANDOM"; : > "$RANDOM"; bash "$RANDOM"', `echo "$T" > f.sh; cp f.sh s.sh; echo '(sleep 1; cp s.sh f.sh) &' | bash; : > f.sh; sleep 2; bash f.sh`]);
 });
+
+test('a value that sed writes into a script file is followed', () => {
+  const file = "echo 'echo x' > f.sh; ";
+  runs([
+    'sed -i "s|x|$T|" f.sh; bash f.sh', 'sed -i -e "s|x|$T|g" f.sh; bash f.sh', 'sed -i.bak "s|x|$T|" f.sh; bash f.sh', `sed -E -i 's|x|'"$T"'|' f.sh; bash f.sh`, 'sed "s|x|$T|" f.sh > g.sh; bash g.sh', 'sed "s|x|$T|" f.sh | bash', 'sed -i "1i $T" f.sh; bash f.sh', 'sed -i "/x/a $T" f.sh; bash f.sh',
+    'sed -n "s|x|$T|p" f.sh > g.sh; bash g.sh', 'sed -i "s|x|$T|; s|y|z|" f.sh; bash f.sh', `sed -i "s|x|$(printf '%s' "$T" | sed 's/[&|]/\\\\&/g')|" f.sh; bash f.sh`,
+  ].map((rest) => file + rest));
+  runs(['sed -i "s|VERSION|$T|" deploy.sh; chmod +x deploy.sh; ./deploy.sh']);
+  runsNot([
+    'sed -i "s|$T|x|" f.sh; bash f.sh', 'sed "/$T/d" f.sh > g.sh; bash g.sh', 'sed -i "s|x|$T|" f.sh; cat f.sh', `sed -i 's|x|y|' f.sh; bash f.sh "$T"`, 'sed -i "s|x|$(echo "$T" | wc -c)|" f.sh; bash f.sh', 'sed -i "s|x|$T|" config.yml; bash f.sh',
+  ].map((rest) => file + rest));
+});

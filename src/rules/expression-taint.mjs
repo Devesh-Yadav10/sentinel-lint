@@ -4527,7 +4527,8 @@ function maySetNoclobber(words, commandIndex) {
 function formattedText([formatWord, ...args]) {
   const format = staticWordText(formatWord);
   const pieces = format.match(/%%|%[sb]|%|[^%]+/g) ?? [];
-  if (pieces.includes('%') || format.startsWith('-') || args.length > 200) return null;
+  // The format is written once more for each round of arguments.
+  if (pieces.includes('%') || format.startsWith('-') || args.length > 200 || format.length * (args.length + 1) > 50_000) return null;
   const spots = [];
   let text = '';
   const add = (piece, start, readsEscapes) => {
@@ -4604,6 +4605,46 @@ function fixedOutputText(command, words, { baseName, effectiveIndex }, context) 
   return { text, spots };
 }
 
+/**
+ * The parts of a sed command that go into its output: what stands behind the
+ * second mark of `s|a|b|`, or in the text of `a`, `i` and `c`. `files` are the
+ * files that `-i` changes, or null.
+ */
+function sedOutput(words) {
+  const scripts = [];
+  const files = [];
+  let inPlace = false;
+  for (let index = 0; index < words.length; index += 1) {
+    const text = staticWordText(words[index]);
+    if (text === '-e' || text === '--expression') scripts.push(words[index += 1]);
+    else if (text === '-f' || text === '--file' || text === '-l') index += 1;
+    else if (text !== null && /^(?:-[nErszu]*i|--in-place)/.test(text)) inPlace = true;
+    else if (text === null || !text.startsWith('-')) files.push(words[index]);
+  }
+  // `sed -i '' ...` is the form on macOS.
+  while (files.length > 0 && staticWordText(files[0]) === '') files.shift();
+  if (scripts.length === 0) scripts.push(files.shift());
+  const parts = scripts.flatMap((word) => {
+    let before = '';
+    let mark = null;
+    let marks = 0;
+    let isInsert = false;
+    return (word?.parts ?? []).filter((part) => {
+      if (part.kind !== 'literal') return mark === null ? isInsert : marks > 1;
+      const { text } = part;
+      if (mark === null && before.length < 200) {
+        const all = before + text;
+        before = all.slice(0, 200);
+        mark = /^[^;{}]*?s([^\w\s])/.exec(before)?.[1] ?? null;
+        if (mark !== null) marks = all.split(mark).length - 1;
+        isInsert = /^\s*(?:(?:\d+|\$|\/[^/]*\/)\s*)?[aic](?:\\|\s)/.test(before);
+      } else if (mark !== null) marks += text.split(mark).length - 1;
+      return false;
+    });
+  });
+  return { parts, files: inPlace ? files : null };
+}
+
 /** Remember what a command such as `cat input > file` or `tee file` put into a file. */
 function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclobber, preCommandState, state, context) {
   const { candidates, identityCertain } = command.classification;
@@ -4645,13 +4686,15 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
   const [single, ...others] = joinsFiles ? words.slice(candidate.effectiveIndex + 1) : [];
   const copiedText = single !== undefined && others.length === 0 ? state.files.text(fileKey(single)) : null;
   if (joinsFiles && fromFiles === null && copiedText === null) return;
-  const targets = candidate.baseName === 'tee' ? [...stdoutTargets, ...teeTargets(words, candidate.effectiveIndex).flatMap((target) => outputTargets(target, null, openFiles, context) ?? [])] : stdoutTargets;
+  const edits = candidate.baseName === 'sed' ? sedOutput(words.slice(candidate.effectiveIndex + 1)) : null;
+  const targets = edits !== null && edits.files !== null ? edits.files.map((word) => ({ text: fileKey(word), append: true, force: false })) : candidate.baseName === 'tee' ? [...stdoutTargets, ...teeTargets(words, candidate.effectiveIndex).flatMap((target) => outputTargets(target, null, openFiles, context) ?? [])] : stdoutTargets;
   if (targets.length === 0) return;
   // A function with this name can print something else, or run after the real command did.
   const redefined = context.functionNames.has(candidate.commandName);
   const printsArguments = ARGUMENT_COPIES.has(candidate.baseName);
   let outputUse = strongerUse(joinsFiles ? null : inputUse, fromFiles);
   let fixedOutput = false;
+  if (edits !== null) outputUse = strongerUse(edits.files === null ? outputUse : null, strongestUse(edits.parts, preCommandState, context, 0).found);
   if (printsArguments) {
     const args = words.slice(candidate.effectiveIndex + 1);
     const texts = args.map(staticWordText);

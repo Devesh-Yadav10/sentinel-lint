@@ -281,10 +281,11 @@ untrusted text and is exported, as every `env` name is. A file that `.` or
 a fixed format of `%s` and `%b` counts as well.
 
 A file that gets the text of such a file is followed too, as with `cp`, `mv`, `cat`,
-`sed`, `head` or `grep`. After `cp f.sh dir/` the copy is `dir/f.sh`. `cp -r`, `cp -t`,
-a `*` in the name and `sed -i` are not followed. Programs that only start another one
-do not hide it: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and `find -exec`. The
-files that `xargs` or `find` put in place of `{}` are not known.
+`sed`, `head` or `grep`. After `cp f.sh dir/` the copy is `dir/f.sh`. `cp -r`, `cp -t`
+and a `*` in the name are not followed. A value that `sed` puts into a script counts
+as well, as in `sed -i "s|VERSION|$NAME|" deploy.sh; ./deploy.sh`. Programs that only
+start another one do not hide it: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and
+`find -exec`. The files that `xargs` or `find` put in place of `{}` are not known.
 
 The finding ends when the file is surely emptied before it runs, as in
 `: > file` or `: > "$file"`, or gets only fixed text. It stays when the redirection might be
