@@ -139,6 +139,8 @@ const LARGE_INPUTS = {
   'one list of containers for many pods': ['k8s/a.yaml', `x: &x [${lines('{ports: [a]}, ')}]\n${lines('---\nkind: Pod\nspec: {containers: *x}\n')}`],
   'one env for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {run: a, env: *x}\n')}`, true],
   'one with for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {uses: a, with: *x}\n')}`, true],
+  'one with for many steps of many jobs': [W, `${MANY_NAMES}y: &y\n${lines('  - {uses: a, with: *x}\n', HALF / 2)}${JOBS}${numbered((i) => `  j${i}: {steps: *y}\n`, HALF / 60)}`, true],
+  'one with for many calls': [W, `${MANY_NAMES}${JOBS}${numbered((i) => `  j${i}: {uses: ./.github/workflows/a.yml, with: *x}\n`, HALF / 65)}`, true],
   'one env for many jobs': [W, `${MANY_NAMES}${JOBS}${numbered((i) => `  j${i}: {env: *x, steps: [{run: a}]}\n`, HALF / 45)}`, true],
   'one env repeated in a step': [W, `${MANY_NAMES}${HEAD}      - run: a\n${lines('        env: *x\n')}`, true],
   'one env repeated in the file': [W, `${MANY_NAMES}${lines('env: *x\n')}${HEAD}      - run: a\n`, true],

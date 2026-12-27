@@ -158,15 +158,22 @@ function readRun(yaml, entry) {
 
 const ENV_WRITE_RE = /GITHUB_ENV|github\s*(?:\.|\[\s*')\s*env\b|exportVariable/i;
 
+/** Answer a question about a node once. Aliases can use the same node thousands of times. */
+function onceForNode(node, key, ask) {
+  const value = resolveNode(node);
+  if (value === null) return false;
+  value[key] ??= ask(value);
+  return value[key];
+}
+
+const namesEnvFile = (node) => onceForNode(node, 'namesEnvFile', (value) => value.kind === 'scalar' && ENV_WRITE_RE.test(value.value));
+const scriptWritesEnv = (node) => onceForNode(node, 'scriptWritesEnv', (value) => mapEntries(value, 'script').some((entry) => namesEnvFile(entry.value)));
+const stepWritesEnv = (node) => onceForNode(node, 'stepWritesEnv', (value) =>
+  mapEntries(value, 'run').some((entry) => namesEnvFile(entry.value)) || mapEntries(value, 'with').some((entry) => scriptWritesEnv(entry.value)));
+
 /** True when a script of this job names the file that sets variables for its later steps. */
 function hasEnvWrites(job) {
-  return mapEntries(job, 'steps').some((steps) => (resolveNode(steps.value)?.items ?? []).some((item) =>
-    [...mapEntries(item, 'run'), ...mapEntries(item, 'with').flatMap((entry) => mapEntries(entry.value, 'script'))].some((entry) => {
-      const node = scalarNode(entry.value);
-      if (node === null) return false;
-      node.writesEnv ??= ENV_WRITE_RE.test(node.value);
-      return node.writesEnv;
-    })));
+  return mapEntries(job, 'steps').some((steps) => onceForNode(steps.value, 'stepsWriteEnv', (value) => (value.items ?? []).some(stepWritesEnv)));
 }
 
 function hasDuplicates(values) {
