@@ -10,6 +10,7 @@
 import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
 import { describeExpression, findExpressions, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
+import { judgeSource } from './input-sources.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
 import { describeScript, posixShellScope, readWorkflow, reportWorkflowDiagnostics, sourcePositionAt, startsWithNoclobber } from './workflow-steps.mjs';
@@ -96,33 +97,53 @@ function untrustedExpressions(node, scope) {
   });
 }
 
+/**
+ * Add a finding, once for each place. A script that several steps share is
+ * judged by the use that an outside contributor can reach.
+ */
+function addInjection(ctx, model, found, seen, offset, described, message) {
+  const known = seen.get(offset);
+  if (known !== undefined && known.lesser !== true) return;
+  const judged = judgeSource(ctx, described);
+  if (known !== undefined) {
+    if (judged.lesser !== true) Object.assign(known, { lesser: false, note: undefined }, judged);
+    return;
+  }
+  const finding = { ...model.yaml.position(offset), message, ...judged };
+  seen.set(offset, finding);
+  found.push(finding);
+}
+
+/** True when the text can only be true, false or a number, by the types of the inputs. */
+function printsConstrainedInputs({ outsider, inputs }, constrained) {
+  return !outsider && inputs.length > 0 && inputs.every((name) => constrained.has(name));
+}
+
 const scriptInjection = defineRule({
   id: 'actions/script-injection',
   title: 'Untrusted GitHub context is interpolated into a shell script',
   category: 'actions',
   severity: 'critical',
+  lesserSeverity: 'warning',
   cwe: 'CWE-94',
   docsUrl: DOCS + 'actionsscript-injection',
   rationale:
-    'Pull request titles, issue bodies, commit messages and dispatch inputs are attacker controlled. Interpolating them into run: before the shell runs turns data into commands, a well documented Actions injection class.',
+    'Pull request titles, issue bodies and commit messages are attacker controlled, and an input is as safe as the workflow that passes it. Interpolating them into run: before the shell runs turns data into commands, a well documented Actions injection class.',
   fix: 'Put the value in an env: variable and reference the shell variable ("$TITLE"), which the shell treats as data. Never place ${{ github.event... }} directly in run:.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
     const model = readWorkflow(ctx.text);
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
-    const seen = new Set();
+    const seen = new Map();
+    const constrained = constrainedWorkflowInputs(model, ctx.path);
     for (const { node, scope } of scriptsOf(model)) {
       for (const found of untrustedExpressions(node, scope)) {
-        const offset = scalarOffset(node, found.start);
-        if (seen.has(offset)) continue;
-        seen.add(offset);
+        if (printsConstrainedInputs(found.described, constrained)) continue;
         const expression = found.text.trim();
         const snippet = expression.length > 70 ? `${expression.slice(0, 70)}...` : expression;
-        findings.push({
-          ...model.yaml.position(offset),
-          message: `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into a shell script. Assign it to env: and use the shell variable instead.`,
-        });
+        addInjection(ctx, model, findings, seen, scalarOffset(node, found.start), found.described,
+          `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into a shell script. Assign it to env: and use the shell variable instead.`);
       }
     }
     return findings;
@@ -134,6 +155,7 @@ const githubScriptInjection = defineRule({
   title: 'Untrusted GitHub context is interpolated into an actions/github-script script',
   category: 'actions',
   severity: 'critical',
+  lesserSeverity: 'warning',
   cwe: 'CWE-94',
   owasp: ['A03:2021-Injection'],
   docsUrl: DOCS + 'actionsgithub-script-injection',
@@ -145,19 +167,16 @@ const githubScriptInjection = defineRule({
     const model = readWorkflow(ctx.text);
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
-    const seen = new Set();
+    const seen = new Map();
+    const constrained = constrainedWorkflowInputs(model, ctx.path);
     for (const step of model.steps) {
       for (const node of step.githubScripts) {
         for (const found of describeScript(node, step.scope)) {
-          const offset = scalarOffset(node, found.start);
-          if (!found.described.reaches || seen.has(offset)) continue;
-          seen.add(offset);
+          if (!found.described.reaches || printsConstrainedInputs(found.described, constrained)) continue;
           const text = found.text.trim();
           const snippet = text.length > 70 ? `${text.slice(0, 70)}...` : text;
-          findings.push({
-            ...model.yaml.position(offset),
-            message: `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into JavaScript run by actions/github-script. Read it from context.payload, or assign it to env: and use process.env instead.`,
-          });
+          addInjection(ctx, model, findings, seen, scalarOffset(node, found.start), found.described,
+            `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into JavaScript run by actions/github-script. Read it from context.payload, or assign it to env: and use process.env instead.`);
         }
       }
     }
@@ -228,6 +247,7 @@ const expressionDataflow = defineRule({
   title: 'Untrusted step env data is expanded unsafely in a shell script',
   category: 'actions',
   severity: 'error',
+  lesserSeverity: 'warning',
   cwe: 'CWE-94',
   owasp: ['A03:2021-Injection'],
   docsUrl: DOCS + 'actionsexpression-dataflow',
@@ -338,6 +358,7 @@ const expressionDataflow = defineRule({
           message = `Tainted step env variable "${sourceEnv}" assigned from an untrusted GitHub event expression is expanded without double quotes in this shell script. Word splitting and globbing can alter command arguments or paths, so use "$${sourceEnv}" as data or pass it to a non-shell API.`;
         }
 
+        const judged = judgeSource(ctx, step.scope.get(sourceEnv.toLowerCase()));
         const related = [
           {
             file: ctx.path,
@@ -380,7 +401,8 @@ const expressionDataflow = defineRule({
           endLine: endPosition.line,
           endColumn: endPosition.column,
           message,
-          related,
+          ...judged,
+          related: [...related, ...(judged.related ?? [])],
         });
       }
     }
@@ -1166,6 +1188,7 @@ const envFileInjection = defineRule({
   title: 'Untrusted GitHub context is written to GITHUB_ENV or GITHUB_PATH',
   category: 'actions',
   severity: 'critical',
+  lesserSeverity: 'warning',
   cwe: 'CWE-94',
   owasp: ['A03:2021-Injection'],
   docsUrl: DOCS + 'actionsenv-file-injection',
@@ -1177,11 +1200,12 @@ const envFileInjection = defineRule({
     const model = readWorkflow(ctx.text);
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
-    const seen = new Set();
+    const seen = new Map();
+    const constrained = constrainedWorkflowInputs(model, ctx.path);
 
     for (const { node, scope } of scriptsOf(model)) {
       if (!GITHUB_FILE_TARGET_RE.test(node.value)) continue;
-      const untrusted = untrustedExpressions(node, scope);
+      const untrusted = untrustedExpressions(node, scope).filter((found) => !printsConstrainedInputs(found.described, constrained));
       if (untrusted.length === 0) continue;
       node.units ??= collectShellUnits(node.value, (text) => GITHUB_FILE_TARGET_RE.test(text));
       let cursor = 0;
@@ -1192,15 +1216,10 @@ const envFileInjection = defineRule({
         if (found.start >= unit.end) continue;
         const target = GITHUB_FILE_TARGET_RE.exec(unit.text);
         if (target === null) continue;
-        const offset = scalarOffset(node, found.start);
-        if (seen.has(offset)) continue;
-        seen.add(offset);
         const name = target.slice(1).find((group) => group !== undefined).toUpperCase();
         const snippet = found.text.replace(/\s+/g, ' ').trim();
-        findings.push({
-          ...model.yaml.position(offset),
-          message: `Untrusted expression "\${{ ${snippet} }}" is written to GITHUB_${name}. Runner command files must never receive pull request or issue controlled text.`,
-        });
+        addInjection(ctx, model, findings, seen, scalarOffset(node, found.start), found.described,
+          `Untrusted expression "\${{ ${snippet} }}" is written to GITHUB_${name}. Runner command files must never receive pull request or issue controlled text.`);
       }
     }
     return findings;

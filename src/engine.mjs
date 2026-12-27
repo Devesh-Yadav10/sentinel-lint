@@ -65,8 +65,8 @@ export function resolveRules(rules, config = {}) {
     const override = Object.hasOwn(overrides, rule.id) ? overrides[rule.id] : undefined;
     if (override === 'off') continue;
     resolved.push(
-      typeof override === 'string' && override !== rule.severity
-        ? Object.freeze({ ...rule, severity: override })
+      typeof override === 'string' && (override !== rule.severity || rule.lesserSeverity !== undefined)
+        ? Object.freeze({ ...rule, severity: override, lesserSeverity: undefined })
         : rule,
     );
   }
@@ -386,7 +386,7 @@ export async function scan(options = {}) {
     const finding = {
       ruleId: rule.id,
       title: rule.title,
-      severity: rule.severity,
+      severity: (partial.lesser === true ? rule.lesserSeverity : undefined) ?? rule.severity,
       category: rule.category,
       cwe: rule.cwe,
       docsUrl: rule.docsUrl,
@@ -397,6 +397,7 @@ export async function scan(options = {}) {
       message,
     };
 
+    if (typeof partial.note === 'string' && partial.note.trim() !== '') finding.note = partial.note.trim();
     if (related.length > 0) {
       finding.related = related;
     }

@@ -40,6 +40,43 @@ const MATRIX_NODES_PER_STEP = 16;
 // GitHub refuses a longer expression, so only the names in it are looked at.
 const MAX_EXPRESSION_LENGTH = 21_000;
 
+/**
+ * Stands for an input that is read as `github.event.inputs.NAME`. That is the
+ * event of a manual run, also in a workflow or action that is called from it.
+ */
+export const EVENT_INPUT = '$event';
+/** Stands for every input: the whole object, or a name that is not fixed. */
+export const ANY_INPUT = ANY;
+const NO_INPUTS = Object.freeze([]);
+// More names than an expression reads. Above it, any input counts.
+const MAX_INPUT_NAMES = 32;
+
+function joinInputs(lists) {
+  const filled = lists.filter((list) => list !== undefined && list.length > 0);
+  if (filled.length < 2) return filled[0] ?? NO_INPUTS;
+  const names = new Set();
+  for (const list of filled) {
+    for (const name of list) names.add(name);
+    if (names.size > MAX_INPUT_NAMES) return [ANY_INPUT, EVENT_INPUT];
+  }
+  return [...names];
+}
+
+/**
+ * Where the untrusted text of several values comes from. `outsider` is false
+ * when all of it is in inputs, and `inputs` has their names.
+ */
+export function joinSources(values) {
+  return { outsider: values.some((value) => value.outsider !== false), inputs: joinInputs(values.map((value) => value.inputs)) };
+}
+
+/** Name of the input that this path reads, or null for any other context. */
+function inputName(path) {
+  if (path[0] === 'github') return path[1] === 'event' && path[2] === 'inputs' ? EVENT_INPUT : null;
+  if (path[0] !== 'inputs') return null;
+  return typeof path[1] !== 'string' || path[1] === UNKNOWN || path[1] === INDEX ? ANY_INPUT : path[1];
+}
+
 /** Env values visible at one level of a workflow, with the levels around it. */
 class EnvScope {
   constructor(parent = null, matrix = parent?.matrix) {
@@ -48,6 +85,8 @@ class EnvScope {
     this.values = new Map();
     this.untrusted = parent !== null && parent.untrusted;
     this.multiline = parent !== null && parent.multiline;
+    this.outsider = parent !== null && parent.outsider;
+    this.inputs = parent === null ? NO_INPUTS : parent.inputs;
   }
 
   get(name) {
@@ -58,6 +97,8 @@ class EnvScope {
     this.values.set(name, value);
     this.untrusted ||= value.untrusted;
     this.multiline ||= value.multiline;
+    this.outsider ||= value.outsider;
+    this.inputs = joinInputs([this.inputs, value.inputs]);
   }
 }
 
@@ -117,7 +158,7 @@ function isMultilinePath(path) {
   return path[2] === 'client_payload' || path.some((segment, index) => index >= 3 && (MULTILINE_FIELDS.has(segment) || segment === UNKNOWN || segment === ANY));
 }
 
-const NOTHING = Object.freeze({ refs: [], tainted: false, multiline: false });
+const NOTHING = Object.freeze({ refs: [], tainted: false, multiline: false, outsider: false, inputs: NO_INPUTS });
 
 function union(values) {
   if (values.length === 1) return values[0];
@@ -125,6 +166,7 @@ function union(values) {
     refs: values.flatMap((value) => value.refs),
     tainted: values.some((value) => value.tainted),
     multiline: values.some((value) => value.multiline),
+    ...joinSources(values),
   };
 }
 
@@ -135,7 +177,7 @@ function evaluate(text, scope) {
   const mentions = [];
   let index = 0;
   let depth = 0;
-  let picks = false;
+  const picks = [];
   let steps = 100 + tokens.length * MAX_STEPS_PER_TOKEN;
 
   /** Count work on paths, which can grow faster than the text. */
@@ -155,24 +197,33 @@ function evaluate(text, scope) {
 
   /** A value used as text: named env values and serialized objects lose their path. */
   function asText(value) {
-    let { tainted, multiline } = value;
+    let { tainted, multiline, outsider, inputs } = value;
+    const from = (source) => {
+      tainted = true;
+      outsider ||= source.outsider !== false;
+      if (source.inputs !== undefined) inputs = joinInputs([inputs, source.inputs]);
+    };
+    const fromPath = (path) => {
+      const name = inputName(path);
+      from(name === null ? { outsider: true } : { outsider: false, inputs: [name] });
+    };
     for (const ref of value.refs) {
       const scoped =
         ref.path[0] === 'env' ? envValue(ref.path, ref.json) :
         ref.path[0] === 'matrix' ? matrixValue(ref.path, ref.json) :
         undefined;
-      if (scoped?.untrusted === true) tainted = true;
+      if (scoped?.untrusted === true) from(scoped);
       if (scoped?.multiline === true) multiline = true;
       if (isUntrustedPath(ref.path)) {
-        tainted = true;
+        fromPath(ref.path);
         multiline ||= isMultilinePath(ref.path);
       }
       if (ref.json && isUntrustedObject(ref.path)) {
-        tainted = true;
+        fromPath(ref.path);
         multiline = true;
       }
     }
-    return { refs: [], tainted, multiline };
+    return { refs: [], tainted, multiline, outsider, inputs };
   }
 
   function envValue(path, json) {
@@ -208,7 +259,7 @@ function evaluate(text, scope) {
       if (matching.size === 0) return undefined;
       values = matching;
     }
-    return { untrusted: true, multiline: [...values].some((value) => value.multiline) };
+    return { untrusted: true, multiline: [...values].some((value) => value.multiline), ...joinSources([...values]) };
   }
 
   function call(name) {
@@ -257,7 +308,7 @@ function evaluate(text, scope) {
     } else if (token.type === 'string' || token.type === 'number') {
       return NOTHING;
     } else if (token.type === 'name') {
-      value = accept('(') ? call(token.value) : { refs: [{ path: [token.value], json: false }], tainted: false, multiline: false };
+      value = accept('(') ? call(token.value) : { ...NOTHING, refs: [{ path: [token.value], json: false }] };
     } else {
       throw new ExpressionError(`unexpected ${token.type}`);
     }
@@ -274,7 +325,8 @@ function evaluate(text, scope) {
           const segment = literal.type === 'string' ? literal.value.toLowerCase() : literal.type === '*' ? ANY : INDEX;
           value = step(value, segment, literal.type === 'number' ? Number(literal.value) : segment);
         } else {
-          if (asText(parseOr()).tainted) picks = true;
+          const picked = asText(parseOr());
+          if (picked.tainted) picks.push(picked);
           value = step(value, UNKNOWN);
         }
         expect(']');
@@ -322,10 +374,11 @@ function evaluate(text, scope) {
     return value;
   }
 
-  if (tokens.length === 0) return { mentions, tainted: false, multiline: false };
+  if (tokens.length === 0) return { mentions, tainted: false, multiline: false, picks: false, sources: [] };
   const value = asText(parseOr());
   if (index < tokens.length) throw new ExpressionError('unexpected text after the expression');
-  return { mentions, tainted: value.tainted, multiline: value.multiline, picks };
+  const sources = value.tainted ? [value, ...picks] : picks;
+  return { mentions, tainted: value.tainted, multiline: value.multiline, picks: picks.length > 0, sources };
 }
 
 /** Paths named in text that is not a valid expression, so a typo hides nothing. */
@@ -348,7 +401,8 @@ function looseMentions(text) {
  * itself can come out, which "contains(github.event.issue.title, 'x')" cannot
  * do. `reaches` adds an index such as "secrets[inputs.name]", where the outsider
  * picks which value comes out. `paths` lists every context path it reads, with env values replaced by
- * the paths behind them.
+ * the paths behind them. `outsider` is false when nothing but inputs reaches the
+ * text, and `inputs` has the names of those inputs.
  */
 export function describeExpression(expression, scope = EMPTY_SCOPE) {
   const text = String(expression);
@@ -359,9 +413,15 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
     if (!(error instanceof ExpressionError)) throw error;
     // Nobody writes an expression over the limit, so it counts as untrusted.
     const limit = error instanceof ExpressionLimitError;
-    result = { mentions: looseMentions(text), tainted: limit, multiline: limit, loose: true };
+    result = { mentions: looseMentions(text), tainted: limit, multiline: limit, loose: true, sources: limit ? [{ outsider: true }] : [] };
   }
   const untrusted = result.mentions.filter(isUntrustedPath);
+  if (result.loose === true) {
+    for (const path of untrusted) {
+      const name = inputName(path);
+      result.sources.push(name === null ? { outsider: true } : { outsider: false, inputs: [name] });
+    }
+  }
   const prints = result.tainted || (result.loose === true && untrusted.length > 0);
   const paths = [];
   for (const path of result.mentions) {
@@ -375,6 +435,7 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
     reaches: prints || result.picks === true,
     multiline: untrusted.some(isMultilinePath) || result.multiline,
     paths,
+    ...joinSources(result.sources),
   };
 }
 
@@ -401,7 +462,7 @@ export function findExpressions(text) {
 export function withMatrixScope(parent, keys) {
   if (keys.size === 0) return parent;
   const multiline = [...keys.values()].some((value) => value.multiline);
-  return new EnvScope(parent, { keys, untrusted: true, multiline });
+  return new EnvScope(parent, { keys, untrusted: true, multiline, ...joinSources([...keys.values()]) });
 }
 
 /**
@@ -420,6 +481,7 @@ export function nestScope(parent, entries) {
       // An env value that is only true or false carries no text to later steps.
       untrusted: described.some((item) => item.prints),
       multiline: described.some((item) => item.multiline),
+      ...joinSources(described),
       paths: described.flatMap((item) => item.paths).slice(0, MAX_PATH_SEGMENTS),
     });
   }

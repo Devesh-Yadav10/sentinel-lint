@@ -189,6 +189,7 @@ export function formatAgent(result, options = {}) {
       const known = finding.baselineState === 'unchanged' ? ' [known]' : '';
       out.push('');
       out.push(`- ${finding.severity}${known} \`${inline(finding.ruleId, 120)}\` at \`${where}\`${times}: \`${inlineOrNone(finding.message, MAX_MESSAGE)}\``);
+      if (finding.note !== undefined) out.push(`  note: \`${inlineOrNone(finding.note, MAX_MESSAGE)}\``);
       if (typeof finding.fix === 'string' && finding.fix.length > 0) {
         out.push(`  fix: \`${inlineOrNone(finding.fix, MAX_FIX)}\``);
       }

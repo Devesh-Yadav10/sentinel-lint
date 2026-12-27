@@ -58,6 +58,8 @@ export interface Finding {
   line: number;
   column: number;
   message: string;
+  /** What decided the severity of this finding, for a rule that has two. */
+  note?: string;
   endLine?: number;
   endColumn?: number;
   related?: FindingRelatedLocation[];
@@ -80,6 +82,10 @@ export interface PartialFinding {
   endLine?: number;
   endColumn?: number;
   message?: string;
+  /** Shown below the message. It is not part of the fingerprint. */
+  note?: string;
+  /** Report this finding with the `lesserSeverity` of its rule. */
+  lesser?: boolean;
   related?: FindingRelatedLocation[];
 }
 
@@ -123,6 +129,8 @@ export interface RuleDescriptor {
   id: string;
   title: string;
   severity: Severity;
+  /** Severity of findings that set `lesser`. It must be below `severity`. */
+  lesserSeverity?: Severity;
   category?: string;
   cwe?: string;
   owasp?: string[];
@@ -139,6 +147,7 @@ export interface Rule {
   readonly id: string;
   readonly title: string;
   readonly severity: Severity;
+  readonly lesserSeverity?: Severity;
   readonly category: string;
   readonly scope: RuleScope;
   readonly cwe: string | null;

@@ -9,7 +9,7 @@
  */
 
 import { noteLimit } from '../limits.mjs';
-import { EMPTY_SCOPE, describeExpression, findExpressions, nestScope, withMatrixScope } from './expressions.mjs';
+import { EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, withMatrixScope } from './expressions.mjs';
 import { MAX_YAML_DEPTH, lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 export const MAX_WORKFLOW_LINES = 200000;
@@ -250,6 +250,27 @@ function readDeclaredInputTypes(triggerNode) {
   return types;
 }
 
+/**
+ * Default values below `inputs`, named after their input. `take` counts a value
+ * that an alias repeats and returns false when there are too many.
+ */
+function readInputDefaults(yaml, parent, take) {
+  const defaults = [];
+  for (const inputs of mapEntries(parent, 'inputs')) {
+    const declared = resolveNode(inputs.value);
+    if (declared === null || declared.kind !== 'map') continue;
+    for (const input of declared.entries) {
+      const name = lowerText(scalarNode(input.key));
+      const value = lastScalar(mapEntries(input.value, 'default'));
+      if (name === undefined || value === null) continue;
+      if (!take(value)) return defaults;
+      if (!value.value.includes('${{')) continue;
+      defaults.push({ name, ...yaml.position(value.start), expressions: findExpressions(value.value) });
+    }
+  }
+  return defaults;
+}
+
 /** Trigger names and the input types of the manual and reusable workflow triggers. */
 function readWorkflowControl(node) {
   const control = {
@@ -366,7 +387,8 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     if (repeatBudget < 0) return;
     executableMaps.add(body);
     chargeNamedValues(body, 'env');
-    for (const entry of mapEntries(body, 'with')) dataMaps.add(resolveNode(entry.value));
+    chargeNamedValues(body, 'with');
+    chargeScalars(body, 'uses');
     chargeScalars(body, 'permissions');
     chargeDefaults(body);
     chargeMaps(body, 'strategy');
@@ -383,14 +405,19 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     return true;
   }
 
+  function takeText(node) {
+    charge(node, ofText);
+    return !overBudget();
+  }
+
   // Cache the shape of each resolved node so aliases share subtrees.
   const matrixValues = new Map();
-  const unknownMatrixValue = { untrusted: true, multiline: true };
+  const unknownMatrixValue = { untrusted: true, multiline: true, outsider: true };
 
   function matrixVariants(values) {
     const variants = [...new Set(values.filter(Boolean))];
     if (variants.length < 2) return variants[0] ?? null;
-    return { variants, untrusted: true, multiline: variants.some((value) => value.multiline) };
+    return { variants, untrusted: true, multiline: variants.some((value) => value.multiline), ...joinSources(variants) };
   }
 
   function addMatrixKey(keys, name, taint) {
@@ -411,20 +438,22 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
       for (const expression of findExpressions(value.value)) {
         const described = describeExpression(expression.text);
         if (!described.prints) continue;
-        taint = { untrusted: true, multiline: described.multiline };
-        if (taint.multiline) break;
+        const known = taint === null ? [described] : [taint, described];
+        taint = { untrusted: true, multiline: known.some((item) => item.multiline), ...joinSources(known) };
+        if (taint.multiline && taint.outsider) break;
       }
     } else if (value.kind === 'seq') {
       const items = value.items.map((item) => matrixValue(item, depth + 1));
       const anyItem = matrixVariants(items);
-      if (anyItem !== null) taint = { items, anyItem, untrusted: true, multiline: anyItem.multiline };
+      if (anyItem !== null) taint = { items, anyItem, untrusted: true, multiline: anyItem.multiline, ...joinSources([anyItem]) };
     } else {
       const properties = new Map();
       for (const entry of value.entries) {
         addMatrixKey(properties, lowerText(scalarNode(entry.key)), matrixValue(entry.value, depth + 1));
       }
       if (properties.size > 0) {
-        taint = { properties, untrusted: true, multiline: [...properties.values()].some((child) => child.multiline) };
+        const children = [...properties.values()];
+        taint = { properties, untrusted: true, multiline: children.some((child) => child.multiline), ...joinSources(children) };
       }
     }
     matrixValues.set(value, taint);
@@ -468,6 +497,8 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
 
   const steps = [];
   const jobs = [];
+  const calls = [];
+  const inputDefaults = [];
   const permissions = [];
   const triggers = [];
   const control = {
@@ -508,7 +539,10 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
       seenTriggers.add(value);
       mergeWorkflowControl(control, readWorkflowControl(entry.value));
       for (const trigger of readTriggers(yaml, entry.value)) triggers.push(trigger);
+      for (const call of mapEntries(value, 'workflow_call')) inputDefaults.push(...readInputDefaults(yaml, call.value, takeText));
     }
+    // A composite action declares its inputs at the top level.
+    inputDefaults.push(...readInputDefaults(yaml, root, takeText));
 
     chargeNamedValues(root, 'env');
     chargeDefaults(root);
@@ -529,6 +563,10 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
         for (const entry of own) permissions.push(permissionEntry(yaml, entry, 'job', jobName));
         jobs.push({ name: jobName, ...yaml.position(job.key.start), hasPermissions: own.length > 0 });
         const jobScope = readMatrixScope(scope, job.value);
+        const called = scalarText(lastScalar(mapEntries(job.value, 'uses')));
+        if (called !== null) {
+          calls.push({ uses: called.trim(), with: mapEntries(job.value, 'with').flatMap((entry) => readNamedValues(yaml, entry.value)), scope: jobScope });
+        }
         addSteps(mapEntries(job.value, 'steps'), {
           jobName,
           jobShell: readDefaultsShell(job.value),
@@ -570,7 +608,8 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   for (const error of yaml.errors.slice(0, 1)) {
     diagnostics.push({ code: 'yaml-syntax', message: `not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read` });
   }
-  return { yaml, steps, jobs, permissions, topLevelPermissions, triggers, control, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
+  for (const step of steps) if (step.uses !== null) calls.push(step);
+  return { yaml, steps, jobs, calls, inputDefaults, permissions, topLevelPermissions, triggers, control, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
 }
 
 const models = new Map();

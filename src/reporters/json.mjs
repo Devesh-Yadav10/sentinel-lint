@@ -51,6 +51,7 @@ export function toJson(result, options = {}) {
       line: finding.line,
       column: finding.column,
       message: finding.message,
+      ...(finding.note === undefined ? {} : { note: finding.note }),
       ...(finding.baselineState === undefined ? {} : { baselineState: finding.baselineState }),
       related: (finding.related ?? []).map((entry) => ({ ...entry })),
       fix: finding.fix,

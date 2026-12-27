@@ -154,7 +154,7 @@ function sarifResult(finding, ruleIndex) {
     ruleId: finding.ruleId,
     ...(ruleIndex === undefined ? {} : { ruleIndex }),
     level: LEVEL_BY_SEVERITY[finding.severity] ?? 'warning',
-    message: { text: messageText(finding.message) },
+    message: { text: messageText(finding.note === undefined ? finding.message : `${finding.message} ${finding.note}`) },
     ...(finding.baselineState === undefined ? {} : { baselineState: finding.baselineState }),
     locations: [location],
     ...(relatedLocations.length === 0 ? {} : { relatedLocations }),

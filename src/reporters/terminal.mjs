@@ -119,6 +119,9 @@ export function formatTerminal(result, options = {}) {
     ].join(' ');
     const known = finding.baselineState === 'unchanged' ? `${paint(color, ANSI.gray, '[known]')} ` : '';
     out.push(`  ${head}  ${known}${clean(finding.message)}`);
+    if (finding.note !== undefined) {
+      out.push(`  ${' '.repeat(9)} ${paint(color, ANSI.gray, `note: ${clean(finding.note)}`)}`);
+    }
     if (finding.fix !== null) {
       out.push(`  ${' '.repeat(9)} ${paint(color, ANSI.gray, `fix: ${clean(finding.fix)}`)}`);
     }

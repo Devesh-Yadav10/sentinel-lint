@@ -11,16 +11,54 @@ Severity meanings:
 - `warning`: supply chain or disclosure hygiene, fail the build by default
 - `info`: reserved for plugin rules that annotate without blocking
 
+## Who can write an input
+
+The title of a pull request is written by anyone. An input is not: it is set by
+the person who starts the workflow by hand, which takes write access, or by the
+workflow that calls it. `actions/script-injection`,
+`actions/github-script-injection`, `actions/env-file-injection` and
+`actions/expression-dataflow` therefore report a finding as a `warning` when the
+text in it only comes from inputs that no outside contributor is known to reach:
+
+- `inputs.NAME` in a workflow with `workflow_dispatch` and without
+  `workflow_call`, and `github.event.inputs.NAME`
+- the input of a reusable workflow, or of an action below `.github`, that is
+  called in this repository, when none of the calls passes on outside text
+
+The calls are followed through other reusable workflows and local actions, and a
+`default:` counts as well. When one of them does pass outside text, the finding
+keeps the severity of the rule. A `note` then names the file and line where the
+text enters:
+
+```text
+233:24  CRITICAL actions/script-injection  Untrusted expression "${{ inputs.branch }}" ...
+        note: Outside contributors can reach this input: .github/workflows/ci.yml:12 passes "${{ github.head_ref }}".
+```
+
+The severity of the rule also stays when the callers are not known: for an action
+outside `.github`, which other repositories use, for a reusable workflow or
+action that nothing in the repository calls, and in a scan of a single file. A
+call that passes on a step or job output, or a variable written to `GITHUB_ENV`,
+is not followed, so its text counts as not known to come from outside.
+
+With `--fail-on error`, or `fail-on: high` in the GitHub Action, a warning does
+not fail the build. To give every finding of a rule the same severity again, name
+it in the configuration, also when it is the default:
+
+```json
+{ "rules": { "actions/script-injection": "critical" } }
+```
+
 ## actions/script-injection
 
-- Severity: critical
+- Severity: critical, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml` and `action.yaml` in any folder
 
 Catches a GitHub expression from an attacker controlled context placed directly
 inside a `run:` script, including block scalars. Pull request titles, issue
-bodies, commit messages, branch names and `workflow_dispatch` inputs are all
-outside contributor controlled.
+bodies, commit messages and branch names are all written by outside contributors.
+Inputs of workflows and actions are reported too.
 
 ```yaml
 # finding
@@ -50,6 +88,9 @@ The same holds for an expression directly in `run:`.
 `${{ inputs.beta && '--tag beta' || '' }}` can only print text that you wrote, so
 it is not reported. `${{ inputs.beta || '--tag beta' }}` can print the input, so
 it is reported. So is `${{ secrets[inputs.name] }}`, where the input picks the value.
+An input with the type `boolean` is not reported in a workflow that only has the
+triggers `workflow_dispatch` and `workflow_call`, and neither is a `number` when
+`workflow_call` is the only one. `github.event.inputs` always holds text.
 An input that only chooses between values you named, such as
 `${{ inputs.prod && secrets.LIVE || secrets.TEST }}`, is not reported.
 
@@ -66,7 +107,7 @@ Not covered: `defaults.run.shell`, step outputs, and a whole matrix or
 
 ## actions/github-script-injection
 
-- Severity: critical
+- Severity: critical, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - Files: workflow files and composite action metadata
 
@@ -102,7 +143,7 @@ either.
 
 ## actions/expression-dataflow
 
-- Severity: error
+- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - Files: workflow files and composite action metadata
 
@@ -204,7 +245,7 @@ neither does one whose name can be written again before the use.
 
 The rule is deliberately deterministic and intra-step. It does not model job or
 workflow env propagation, step or job outputs, matrix, artifact or cache
-handoff, composite input propagation, PowerShell or cmd parsing, the full shell
+handoff, PowerShell or cmd parsing, the full shell
 grammar or control flow, the arguments of functions, or cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
@@ -367,7 +408,7 @@ finding still matters because those defaults can change without a code review.
 
 ## actions/env-file-injection
 
-- Severity: critical
+- Severity: critical, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - OWASP: A03:2021-Injection
 - Files: workflow files and composite action metadata
