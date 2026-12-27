@@ -111,12 +111,13 @@ function settlesExpression(text, at, word, parentheses) {
 }
 
 /** Where the line stands that ends a heredoc, the one that holds only its name. Its text starts at `start`. */
-function heredocEnd(text, start, name) {
+function heredocEnd(text, start, name, indented) {
   let from = start;
   while (from < text.length) {
     const newline = text.indexOf('\n', from);
     const end = newline === -1 ? text.length : newline;
-    if (text.slice(from, end).trim() === name) return end;
+    const line = text.slice(from, end);
+    if (indented ? line.trim() === name : line.replace(/\r$/, '') === name) return end;
     from = end + 1;
   }
   return text.length;
@@ -238,7 +239,7 @@ function readAssignments(text, names, listNames = names, initialBlock = null, ba
         list.fresh = false;
       }
       list.item = undefined;
-      if (heredoc !== undefined) index = heredocEnd(text, index + 1, heredoc);
+      if (heredoc !== undefined) index = heredocEnd(text, index + 1, heredoc, match[0].startsWith('<<-'));
       else if ('[({'.includes(match[0])) list.depth += 1;
       else if ('])}'.includes(match[0])) list.depth -= 1;
       if (list.depth === 0) {
@@ -264,7 +265,7 @@ function readAssignments(text, names, listNames = names, initialBlock = null, ba
     pending = null;
 
     if (heredoc !== undefined) {
-      index = heredocEnd(text, index + 1, heredoc);
+      index = heredocEnd(text, index + 1, heredoc, match[0].startsWith('<<-'));
     } else if ((match[0] === '=' || (inObject && match[0] === ':')) && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
       pending = {
         name: head[0].value,
@@ -330,7 +331,7 @@ function literalObjectRanges(file, listOffset, listEnd) {
       continue;
     }
     if (heredoc !== undefined) {
-      index = heredocEnd(text, index + 1, heredoc);
+      index = heredocEnd(text, index + 1, heredoc, match[0].startsWith('<<-'));
       if (delimiters.length === 1) {
         if (itemStart) itemStart = false;
         afterObject = false;

@@ -208,6 +208,18 @@ test('finds settings in the objects of a list', async (t) => {
   assert.deepEqual(byRule(chosen, RULE_ID), []);
 });
 
+test('only an indented heredoc allows an indented delimiter', async (t) => {
+  const standard = await scanTree(t, {
+    'main.tf': 'resource "aws_s3_bucket" "real" {\n  acl = "private"\n  policy = <<EOT\n  EOT\n  acl = "public-read"\nEOT\n}\n',
+  });
+  assert.deepEqual(byRule(standard, 'terraform/public-bucket-acl'), []);
+
+  const indented = await scanTree(t, {
+    'main.tf': 'resource "aws_s3_bucket" "real" {\n  acl = "private"\n  policy = <<-EOT\n    EOT\n  acl = "public-read"\n}\n',
+  });
+  assert.equal(byRule(indented, 'terraform/public-bucket-acl').length, 1);
+});
+
 // In groups, so that the limit does not depend on how many pieces and rules there are.
 const BROKEN_PIECES = [
   '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',
