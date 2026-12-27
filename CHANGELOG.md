@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `terraform/rds-global-cluster-unencrypted`, which reports an RDS global cluster that turns storage encryption off. Contributed by [@haseemajaz](https://github.com/haseemajaz) in [#241](https://github.com/draarivpatel-ui/sentinel-lint/pull/241).
+
 ### Changed
 
 - A scan reads up to 100,000 files, no longer 20,000. A repository with a number between the two was an incomplete scan and is a complete one now, so its first scan takes longer and can report many more findings, all from files that were not read before. An input of a workflow or action can become a warning, because all of its callers are known now. A `maxFiles` in the configuration works as before.
