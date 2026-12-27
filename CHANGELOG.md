@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- `actions/expression-dataflow` follows untrusted step env values in PowerShell steps, also on Windows runners without a `shell:`. It reports `Invoke-Expression`, `& $env:NAME`, `[scriptblock]::Create`, `pwsh -Command` and inline code such as `cmd /c`. Contributed by [@thecodeworm](https://github.com/thecodeworm) for [#37](https://github.com/draarivpatel-ui/sentinel-lint/issues/37).
+
 ### Fixed
 
 - `actions/expression-dataflow` no longer reports a script file that is surely emptied before it runs, as in `: > file`, `> file` or `{ echo fixed; } > file`. The finding comes back when a later command is not known to leave the file alone, as the old text can be in a variable or a copy. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#221](https://github.com/draarivpatel-ui/sentinel-lint/pull/221).
