@@ -162,7 +162,8 @@ function isPinnedToCommit(spec) {
  */
 function isOwnFolder(spec, ctx) {
   const folder = spec.replace(/^file:/i, '');
-  if (!/^(?!\/)[\w@.+ /-]+$/.test(folder)) return false;
+  // The time to resolve a path grows faster than its length, and no real one is this long.
+  if (folder.length > 1024 || !/^(?!\/)[\w@.+ /-]+$/.test(folder)) return false;
   return ctx.read(path.posix.join(path.posix.dirname(ctx.path), folder, 'package.json')) !== null;
 }
 
