@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
@@ -139,6 +140,17 @@ test('the next command fits the findings', () => {
   assert.equal(nextStep(warnings, { scan }).command, "sentinel-lint scan 'my app' --write-baseline sentinel-baseline.json --exclude 'a/**'");
   assert.equal(nextStep(warnings, { scan, recorded: 'b.json' }).command, "sentinel-lint scan 'my app' --exclude 'a/**' --baseline b.json");
   assert.equal(nextStep({ ...warnings, baseline: { known: 0, new: 34, stale: [] } }, { scan }).command, `sentinel-lint explain ${UNPINNED}`);
+  // A baseline would record what the report does not show, or what the settings play down.
+  const explain = `sentinel-lint explain ${UNPINNED}`;
+  assert.equal(nextStep(warnings, { scan, isPartial: true }).command, explain);
+  assert.equal(nextStep(warnings, { scan, isPartial: true, recorded: 'b.json' }).command, explain);
+  const lowered = makeResult({ findings: [...LONG.slice(0, 34), at('warning', INJECTION, 'a.yml', 9)] });
+  assert.equal(nextStep(lowered, { scan }).command, explain);
+  lowered.findings.forEach((finding) => finding.ruleId === INJECTION && (finding.lesser = true));
+  assert.match(nextStep(lowered, { scan }).command, /--write-baseline/);
+  const own = { findings: many(34, (index) => at('warning', 'plugin/x', 'a', index + 1)) };
+  assert.match(nextStep(makeResult(own), { scan, rules: [{ id: 'plugin/x', severity: 'warning' }] }).command, /--write-baseline/);
+  assert.equal(nextStep(makeResult(own), { scan, rules: [{ id: 'plugin/x', severity: 'critical' }] }), null);
   // "explain" does not know the rules of a plugin.
   assert.equal(nextStep(makeResult({ findings: [at('critical', 'plugin/x', 'a', 1)] }), { scan }), null);
 });
@@ -170,6 +182,28 @@ test('the command line names its own flags, finds a repair and reads the git rem
   for (const format of ['json', 'sarif', 'agent']) assert.doesNotMatch((await cli(['scan', '.', '--format', format], root)).text, /Fix these first|Findings by rule/);
   assert.equal(split((await cli(['scan', '.'], root, { isTTY: true, rows: 90, columns: 400 })).text).overview, null);
   assert.notEqual(split((await cli(['scan', '.'], root, { isTTY: false, rows: 90, columns: 400 })).text).overview, null);
+});
+
+test('a baseline is only suggested for a report that shows all that it would record', async (t) => {
+  const WARNINGS = `on: push\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n${'      - uses: some/tool@v1\n'.repeat(40)}`;
+  const root = await makeTree(t, { 'SECURITY.md': '# Security\n', '.github/workflows/old.yml': TREE['.github/workflows/a.yml'], '.gitignore': 'x\n' });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=a', '-c', 'user.email=a@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: root, stdio: 'ignore' });
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-qm', 'a');
+  await writeFile(path.join(root, '.github/workflows/new.yml'), WARNINGS);
+  git('add', '-A');
+  const next = async (...argv) => split((await cli(['scan', '.', ...argv], root)).text).overview.at(-2).trim();
+  // The critical finding of old.yml is not in this report, but it would be in the baseline.
+  assert.equal(await next('--changed=HEAD'), 'sentinel-lint explain actions/unpinned-action');
+  assert.equal(await next('--changed=HEAD', '--write-baseline', 'b.json'), 'sentinel-lint explain actions/unpinned-action');
+  await rm(path.join(root, '.github/workflows/old.yml'));
+  assert.equal(await next(), 'sentinel-lint scan . --write-baseline sentinel-baseline.json');
+  assert.equal(await next('--fail-on', 'critical', '--include', '.github/**'), "sentinel-lint scan . --write-baseline sentinel-baseline.json --fail-on critical --include '.github/**'");
+  assert.equal(await next('--max-findings', '60'), 'sentinel-lint explain actions/unpinned-action');
+  // A baseline that somebody made before is not replaced.
+  await writeFile(path.join(root, 'sentinel-baseline.json'), '{}');
+  assert.equal(await next(), 'sentinel-lint explain actions/unpinned-action');
 });
 
 test('only a plain address on github.com names the repository', () => {

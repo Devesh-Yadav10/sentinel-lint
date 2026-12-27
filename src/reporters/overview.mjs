@@ -10,7 +10,7 @@ import { plural, singleLine } from '../text.mjs';
 import { scanCommand } from './agent.mjs';
 
 const UNPINNED_ACTION = 'actions/unpinned-action';
-const BASELINE_NAME = 'sentinel-baseline.json';
+export const BASELINE_NAME = 'sentinel-baseline.json';
 
 const isUrgent = (finding) => severityRank(finding.severity) >= severityRank('error');
 
@@ -92,25 +92,35 @@ function urgentPlaces(findings) {
   return [...places.values()];
 }
 
+/** True when the settings lowered a rule that is critical or error on its own. */
+function hidesUrgent(result, rules) {
+  const urgent = new Set(rules.filter(isUrgent).map((rule) => rule.id));
+  return result.findings.some((finding) => finding.lesser !== true && !isUrgent(finding) && urgent.has(finding.ruleId));
+}
+
 /**
- * The one command that helps most, as a sentence and the command.
+ * The one command that helps most, as a sentence and the command. A baseline
+ * records everything that the scan found, so it is only a good advice when the
+ * reader has seen all of it and nothing in it is critical.
  * @param {object} result
  * @param {object} [context]
  * @param {object} [context.scan] Normalized scan options, see scanCommand.
  * @param {number} [context.fixable] How many of the first findings --fix can repair.
  * @param {string | null} [context.recorded] Baseline file that this scan writes.
+ * @param {boolean} [context.isPartial] The report leaves findings out, or there is a baseline file already.
+ * @param {object[]} [context.rules] The rules of the scan with their own severity.
  * @returns {{text: string, command: string} | null}
  */
-export function nextStep(result, { scan, fixable = 0, recorded = null } = {}) {
+export function nextStep(result, { scan, fixable = 0, recorded = null, isPartial = false, rules = BUILTIN_RULES } = {}) {
   const hasUrgent = firstFindings(result).some(isUrgent);
   if (scan !== undefined) {
-    if (recorded !== null) return { text: 'report only findings that are not in the baseline', command: scanCommand({ ...scan, baseline: recorded }, []) };
+    if (recorded !== null && !isPartial) return { text: 'report only findings that are not in the baseline', command: scanCommand({ ...scan, baseline: recorded }, []) };
     if (fixable > 0) {
       const what = `${fixable} ${hasUrgent ? 'critical or error ' : ''}${plural(fixable, 'finding')}`;
       return { text: `see how --fix would repair ${what}`, command: scanCommand(scan, ['--fix-dry-run']) };
     }
     // Old warnings can wait in a baseline. A critical finding should not end there unread.
-    if (!hasUrgent && result.baseline === undefined) {
+    if (!hasUrgent && !isPartial && recorded === null && result.baseline === undefined && !hidesUrgent(result, rules)) {
       return { text: 'record these findings, so that --baseline reports only new ones', command: scanCommand(scan, ['--write-baseline', BASELINE_NAME]) };
     }
   }

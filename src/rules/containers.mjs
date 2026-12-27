@@ -320,6 +320,7 @@ function collectStages(instructions, escapeToken = '\\') {
         alias: parsed.alias,
         users: [],
         hasFiles: false,
+        unpacksArchive: false,
         hasNonArtifactInstruction: false,
         hasCrossStageCopy: false,
       };
@@ -328,6 +329,8 @@ function collectStages(instructions, escapeToken = '\\') {
     }
     if (current !== null && (instruction.instruction === 'COPY' || instruction.instruction === 'ADD')) {
       current.hasFiles = true;
+      // ADD unpacks a local archive, which can be a whole system with its programs.
+      if (instruction.instruction === 'ADD' && /\.t(?:ar|gz|bz2?|xz|zst)\b|[$*?]/i.test(instruction.text)) current.unpacksArchive = true;
     }
     if (current !== null && instruction.instruction === 'COPY') {
       const copyFrom = copyFromValue(instruction.text, escapeToken);
@@ -435,7 +438,7 @@ const missingNonRootUser = defineRule({
         column: finalStage.stage.column,
         message:
           'The final image stage never establishes a non-root USER. Add a dedicated unprivileged USER before the image entrypoint.',
-        ...(finalStage.reliable && isScratchWithFilesOnly(finalStage.stage) ? { lesser: true, note: NO_COMMAND_NOTE } : {}),
+        ...(finalStage.reliable && isScratchWithFilesOnly(finalStage.stage) && !finalStage.stage.unpacksArchive ? { lesser: true, note: NO_COMMAND_NOTE } : {}),
       },
     ];
   },

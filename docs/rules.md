@@ -635,8 +635,9 @@ suppression never applies to `container/explicit-root-user`.
 Without that setting, a last literal `FROM scratch` stage with nothing but
 `COPY`, `ADD`, `ARG` and `LABEL` is reported as `info` with a note. Such an
 image has no command of its own, so a program in it only runs when somebody
-names it, as in `docker run IMAGE PROGRAM`. Every other instruction keeps the
-`warning`.
+names it, as in `docker run IMAGE PROGRAM` or in the `command:` of a Compose file.
+Every other instruction keeps the `warning`, and so does an `ADD` of an archive,
+which can unpack a whole system.
 
 The rule also recognizes a narrow external non-root contract: the image must
 be exactly the configured repository, or below a configured namespace prefix

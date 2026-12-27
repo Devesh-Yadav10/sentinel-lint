@@ -342,7 +342,7 @@ test('container/missing-non-root-user keeps the warning for trusted scratch expo
 
 test('container/missing-non-root-user is info for a scratch image without a command', async (t) => {
   const last = async (...lines) => byRule(await dockerScan(t, ['FROM example/builder:1.0.0 AS build', 'RUN build-app', ...lines, ''].join('\n')), 'container/missing-non-root-user')[0];
-  for (const lines of [['FROM scratch', 'COPY --from=build /out /'], ['FROM --platform=$BUILDPLATFORM scratch AS out', 'ARG A=1', 'LABEL a=b', 'ADD app.tar /']]) {
+  for (const lines of [['FROM scratch', 'COPY --from=build /out /'], ['FROM --platform=$BUILDPLATFORM scratch AS out', 'ARG A=1', 'LABEL a=b', 'ADD app.json /']]) {
     const found = await last(...lines);
     assert.equal(found.severity, 'info');
     assert.match(found.note, /no command of its own/);
@@ -352,6 +352,8 @@ test('container/missing-non-root-user is info for a scratch image without a comm
     assert.equal(found.severity, 'warning', line);
     assert.equal(found.note, undefined);
   }
+  // ADD unpacks an archive, so the image can have a shell and all programs.
+  for (const line of ['ADD rootfs.tar.xz /', 'ADD root.tgz /', 'ADD $ROOTFS /', 'ADD root* /']) assert.equal((await last('FROM scratch', line)).severity, 'warning', line);
   // Nothing is known about the command of another image, and an empty stage is no export.
   assert.equal((await last('FROM alpine:3.20', 'COPY --from=build /out /')).severity, 'warning');
   assert.equal((await last('FROM scratch AS out', 'COPY --from=build /out /', 'FROM out', 'COPY a /')).severity, 'warning');

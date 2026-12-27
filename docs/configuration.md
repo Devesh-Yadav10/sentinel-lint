@@ -283,7 +283,11 @@ Next, see how --fix would repair 2 critical or error findings:
 Critical and error findings come first, those of one rule in one file on one
 line. The command is `--fix-dry-run` when `--fix` can repair some of them,
 `--write-baseline` when there are only warnings and no baseline yet, and
-`explain` otherwise. Findings that a baseline knows are not counted. The lists
+`explain` otherwise. A baseline records everything that a scan finds. It is not
+suggested with `--changed` or `--max-findings`, which leave findings out of the
+report, when a file named `sentinel-baseline.json` is there already, or when the
+configuration lowered a rule that is critical or error on its own. Findings that a
+baseline knows are not counted. The lists
 are shorter on a small terminal. In a log or a file, more than 50 lines count as
 one screen. `--quiet` prints no overview, and the other formats never have one.
 

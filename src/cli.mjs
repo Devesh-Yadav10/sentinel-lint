@@ -22,7 +22,7 @@ import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.m
 import { resolveRules, scan } from './engine.mjs';
 import { assertValidGlob } from './globs.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
-import { firstFindings, nextStep } from './reporters/overview.mjs';
+import { BASELINE_NAME, firstFindings, nextStep } from './reporters/overview.mjs';
 import { formatOmissions, needsOverview } from './reporters/terminal.mjs';
 import { readRepositoryName } from './repository-name.mjs';
 import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
@@ -426,6 +426,15 @@ function writeWarnings(io, warnings) {
   }
 }
 
+async function isFile(file) {
+  try {
+    await fs.lstat(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function commandScan(options, io) {
   const target = path.resolve(io.cwd, options.target ?? '.');
   let stat;
@@ -519,6 +528,8 @@ async function commandScan(options, io) {
         scan: { ...scanOptions(options), ...(options.failOn === null ? {} : { failOn: options.failOn }) },
         fixable: plan.fixed.length,
         recorded: options.writeBaseline,
+        isPartial: options.changed !== null || options.maxFindings !== null || (options.writeBaseline === null && (await isFile(path.resolve(io.cwd, BASELINE_NAME)))),
+        rules,
       }),
       repository: (stat.isDirectory() ? await readRepositoryName(target) : null) ?? undefined,
     };
