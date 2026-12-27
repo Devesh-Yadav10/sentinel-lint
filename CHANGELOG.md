@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- New rule `terraform/neptune-unencrypted-cluster` reports a Neptune cluster with `storage_encrypted = false`. Contributed by [@om-kulkarni1281](https://github.com/om-kulkarni1281) in [#239](https://github.com/draarivpatel-ui/sentinel-lint/pull/239).
+
 ### Changed
 
 - A text report that fills more than one screen names equal findings once, with all of their places: critical and error findings by file and at the top, the others by rule. The fix of a rule stands below its first finding. No finding and no count is left out. Shorter reports, `--quiet`, the other formats, baselines and the exit codes stay the same.
@@ -15,7 +19,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - `supply-chain/git-url-dependency` no longer reports a git dependency with a full commit, as in `github:owner/repo#<40 characters>`, or a `file:` path to a folder inside the scanned folder whose `package.json` the scan has read.
 - `repo/hardcoded-token` no longer reports a private key block with only `...` or a short beginning and `...` between its BEGIN and END markers, when nothing in the same file can be the key or fill the block. Every other block is still reported, also an empty one.
-- `repo/dangerous-html-sink` no longer reports a comparison of `props.dangerouslySetInnerHTML`, as in `if (props.dangerouslySetInnerHTML != null)`. Every other use is still reported.
+- `repo/dangerous-html-sink` no longer reports `props.dangerouslySetInnerHTML` in a comparison, as in `props.dangerouslySetInnerHTML != null`, and as the whole condition of an `if`. Every other use is still reported.
 - A baseline shows the entries of findings that are gone as stale. No finding has a new message.
 
 ## [0.16.0] - 2026-12-27
