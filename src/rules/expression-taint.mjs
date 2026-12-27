@@ -4093,6 +4093,7 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, preCo
     fixedOutput = assignsVariable || args.every(isFixedWord);
     outputUse = format === 'plain' ? null : strongestUse(args.flatMap((word) => word.parts), preCommandState, context, 0).found;
     if (outputUse !== null && format === 'quoted') outputUse = { ...outputUse, shellQuoted: true };
+    if (redefined) outputUse = strongerUse(outputUse, inputUse);
   }
   for (const { text, append } of targets) {
     const replaces = !redefined && (copies || printsArguments) && identityCertain === true && command.executionCertain === true && !append;

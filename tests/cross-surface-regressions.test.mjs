@@ -3512,6 +3512,9 @@ test('a function named echo or printf does not hide what its arguments write', (
     'printf() { builtin printf "$@"; }\nprintf "%d" "$TAINTED" > fixture.sh',
     'printf "%s" "$TAINTED" > fixture.sh\nprintf() { :; }',
     'echo "$TAINTED" > fixture.sh\necho() { :; }\necho fixed > fixture.sh',
+    // The function can copy its input instead.
+    'echo() { cat; }\necho <<< "$TAINTED" > fixture.sh',
+    'cat <<< "$TAINTED" > input.txt\nprintf() { cat; }\nprintf fixed < input.txt > fixture.sh',
   ]) assert.ok(runsFixture(script), script);
   for (const script of ['echo() { builtin echo "$@"; }\necho fixed > fixture.sh', 'echo() { builtin echo "$@"; }\necho "$TAINTED"']) {
     assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
