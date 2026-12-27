@@ -1786,6 +1786,30 @@ This is a static source check: imports apply across the file, without Python
 scope or reassignment tracking. Dynamic imports and indirect calls are not
 resolved.
 
+## repo/python-verify-false
+
+- Severity: error
+- CWE: CWE-295
+- Files: `**/*.py`
+
+Flags Python calls that pass `verify=False` to `requests.get`, `post`, `put`,
+`delete`, `patch`, `head`, `options` or `request`, or to `httpx.get`, `post`,
+`Client` or `AsyncClient`. The client then accepts any TLS certificate, so
+anyone on the network path can read and change the traffic.
+
+```python
+requests.get(url, verify=False)  # finding
+requests.get(url, verify="/etc/ssl/certs/ca.pem")  # clean
+```
+
+Imported names such as `from requests import get` or `import httpx as h` are
+followed, as in `repo/python-subprocess-shell-true`. Comments and string
+literals are ignored.
+
+Not covered: calls on a session or client object, `session.verify = False`,
+other `httpx` functions, and a value that comes from a variable or from
+`**kwargs`.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
@@ -2115,6 +2139,37 @@ are checked, and variables are not resolved. Findings are capped at 100 per file
 
 Versions of the AWS provider before 6 make a cluster public when the setting is
 missing. This rule does not report that, so write the setting down there.
+
+## terraform/redshift-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_redshift_cluster` resources that explicitly set `encrypted = false`.
+The warehouse data and the snapshots of the cluster are then stored without
+encryption at rest.
+
+```hcl
+# finding
+resource "aws_redshift_cluster" "example" {
+  encrypted = false
+}
+
+# safe
+resource "aws_redshift_cluster" "example" {
+  encrypted = true
+}
+```
+
+Set `encrypted = true`. An existing cluster can be changed too: Redshift moves the
+data to a new encrypted cluster, and the old one can be read-only until that is
+done. If snapshots are copied to another Region, turn that off before the change.
+The string `"false"` counts too, because Terraform reads it as `false`.
+Comments, strings and heredoc text are skipped. Only direct attributes of the
+resource are checked, and variables are not resolved. Findings are capped at 100
+per file.
+
+A cluster without the setting is not reported. The default of the AWS provider is
+`true` since version 6, so with an older version write the setting down.
 
 ## terraform/kms-key-rotation-disabled
 
