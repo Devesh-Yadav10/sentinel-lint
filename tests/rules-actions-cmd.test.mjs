@@ -126,6 +126,11 @@ test('cmd delayed expansion stays data until passed to a parser', () => {
   ]) assert.deepEqual(uses(delayed + script), ['!B!'], script);
   // CALL gives up on a line in which a late value holds `&` or `|`.
   assert.deepEqual(uses(delayed + 'call echo !B!\ncall npm version "!B!"\ncall tool.cmd !B!'), []);
+  // The program behind CALL can still take the value as code.
+  for (const command of ['call powershell -NoProfile -Command "!B!"', 'call cmd /c "echo !B!"', 'call %ComSpec% /c !B!', 'call python -c "!B!"', 'call bash -c "!B!"', 'call call node -e "!B!"', 'call call !B!', 'call call :label !B!']) {
+    assert.deepEqual(uses(delayed + command), ['!B!'], command);
+  }
+  assert.deepEqual(uses(delayed + 'call call tool.cmd "!B!"\ncall python script.py -c "!B!"\ncall pwsh -File x.ps1 "!B!"'), []);
   // The copy of a CALL SET is not followed, so the CALL itself is reported.
   assert.deepEqual(uses(delayed + 'call set "X=!B!"\necho %X%'), ['!B!']);
 

@@ -495,6 +495,9 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
       return percent(text, (i) => offsets[i], refs, batch, (i) => ends[i]);
     };
 
+    const isComspec = (word) => word !== undefined && /^@*"?\x00"?$/i.test(word.text) &&
+      refs.get(word.offsets[word.text.indexOf(REF)])?.name.toLowerCase() === 'comspec';
+
     for (const { words, name, conditional, commandSet, redirects = [], piped = false } of unit.commands) {
       report(percentUses(redirects, true), 'percent-expansion', 'cmd');
       if (words.length === 0) continue;
@@ -517,14 +520,19 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
           args = sliceWord(expanded, next[0].length);
         }
         // A late value is data for CALL, except as the command, for a label, for a SET copy or in a pipe.
-        const data = raw === 'call' && !piped && !/^(?::|set$)/i.test(words[1]?.text ?? '');
-        if (delayed) report(delayedUses(data ? words.slice(1, 2) : words.slice(1)), 'interpreter-code', 'call');
+        let target = words.slice(1);
+        while (target.length > 1 && commandWord(target[0].text) === 'call') target = target.slice(1);
+        const data = raw === 'call' && !piped && !/^(?::|set$)/i.test(target[0]?.text ?? '');
+        if (delayed) {
+          report(delayedUses(data ? target.slice(0, 1) : target), 'interpreter-code', 'call');
+          // The program that CALL starts can still take it as code.
+          const code = data ? inlineCode(withoutPrefix(target), isComspec(target[0])) : null;
+          if (code !== null) report(delayedUses(code.words), 'interpreter-code', code.consumer);
+        }
       }
       const first = words[0];
-      const comspec = /^@*"?\x00"?$/i.test(first.text) &&
-        refs.get(first.offsets[first.text.indexOf(REF)])?.name.toLowerCase() === 'comspec';
       if (name !== 'if' && name !== 'for') {
-        const readCommand = (given, expands, inPipe, isComspec) => {
+        const readCommand = (given, expands, inPipe, comspec) => {
           const internal = INTERNAL.test(commandWord(given[0].text));
           if (inPipe && (internal || /\.(?:bat|cmd)"?$/i.test(given[0].text))) {
             if (expands) report(delayedUses(given), 'interpreter-code', 'cmd');
@@ -532,7 +540,7 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
           }
           const run = withoutPrefix(given);
           if (expands && !internal && run.length > 0) report(delayedUses(run.slice(0, 1)), 'command-word', 'cmd');
-          const code = inlineCode(run, isComspec);
+          const code = inlineCode(run, comspec);
           if (code === null) return;
           if (expands) report(delayedUses(code.words), 'interpreter-code', code.consumer);
           if (code.consumer !== 'cmd') return;
@@ -540,7 +548,7 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
           // `cmd /v:on /c` expands late in the new cmd, so only what that one starts matters.
           if (!expands && code.childDelayed) for (const inner of innerCommands(code.words)) readCommand(inner.words, true, inner.piped, false);
         };
-        readCommand(words, delayed, piped, comspec);
+        readCommand(words, delayed, piped, isComspec(first));
       }
       if (commandSet) {
         if (delayed) report(delayedUses(commandSet), 'interpreter-code', 'for /f');
