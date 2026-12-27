@@ -165,7 +165,15 @@ later `>&3`, or `{ ... >&3; } 3> file`, until it is closed, opened on another
 file or made a copy of another output, as in `exec 3>&1`. Text read back with `$(<file)` or `$(cat < file)` is
 tracked too. A here-document with a quoted delimiter expands nothing and is not
 reported. A descriptor copy such as 2>&1 does not end the command or hide the
-next redirection. The rule also
+next redirection.
+
+The finding ends when the file is surely emptied before it runs, as in
+`: > file`, or gets only fixed text. It stays when the redirection might be
+skipped, when it appends, when noclobber can block `>` (also from `shell: bash -C {0}`
+or SHELLOPTS in env), after a `umask` that takes away the write permission, and
+when an earlier command can still write in the background. It comes back when a
+later command is not known to leave files alone, such as `cp`, `git checkout` or
+a program of your own, because that can put the old text back. The rule also
 recognizes standard input as script input for psql with a file option naming
 /dev/stdin or an equivalent descriptor, and for simple SSH commands that run
 psql or make with its makefile on standard input. An argument to a plain
