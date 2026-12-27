@@ -159,9 +159,10 @@ know is not reported.
 
 Within the same script, the rule tracks text that echo or printf writes to a
 file, the expansions of an unquoted here-document such as `cat > file <<EOF`,
-and output sent there by a bare exec redirection. That includes a numbered or
-named descriptor, as in `exec 3> file` and later `>&3`, until it is closed or
-opened on another file. Text read back with `$(<file)` or `$(cat < file)` is
+and output sent there by a bare exec redirection or by the redirection of a
+block. That includes a numbered or named descriptor, as in `exec 3> file` and
+later `>&3`, or `{ ... >&3; } 3> file`, until it is closed, opened on another
+file or made a copy of another output, as in `exec 3>&1`. Text read back with `$(<file)` or `$(cat < file)` is
 tracked too. A here-document with a quoted delimiter expands nothing and is not
 reported. A descriptor copy such as 2>&1 does not end the command or hide the
 next redirection. The rule also

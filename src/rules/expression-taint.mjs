@@ -832,6 +832,17 @@ function inputRedirectionUses(command, state, context) {
   return uses;
 }
 
+/** True when the last redirection of the standard input is a here-document that no shell runs. */
+function readsHeredoc(command, context) {
+  let found = false;
+  for (const [index, item] of command.entries()) {
+    if (inputRedirection(command, index, item)?.fd === 0) found = false;
+    if (item.type !== 'redirection-operator' || redirectionFdBefore(command, index) !== 0) continue;
+    if (context.heredocsByOperator.get(item.token.start)?.shellFed === false) found = true;
+  }
+  return found;
+}
+
 function mergeInputUses(target, source) {
   for (const [fd, use] of source ?? []) target.set(fd, use);
   return target;
@@ -2645,7 +2656,7 @@ function outputTaint({ tokens, unread }, state, context, depth, arithmetic = fal
     const words = command.filter((item) => item.type === 'word').map((item) => item.word);
     fromInput = strongerUse(fromInput, fdInputUseForCommand(command, context));
     fromInput = strongerUse(fromInput, fileInputUse(command, words, state, context));
-    fromInput = strongerUse(fromInput, redirectedFileUse(command, state, context));
+    fromInput = strongerUse(fromInput, mayReadStdin(command, words, context) ? redirectedFileUse(command, state, context) : null);
     fromArguments = strongerUse(fromArguments, namedUse(command, words, state));
     const any = strongerUse(fromArguments, fromInput);
     if (any === null) continue;
@@ -4024,21 +4035,37 @@ function stdoutFileTarget(command) {
 }
 
 /**
- * The files behind one output redirection, or undefined when it changes
- * nothing. `openFiles` gives the files that are already open on a descriptor.
+ * The files behind the redirection of descriptor `fd`, or undefined when it
+ * changes nothing. `openFiles` gives the files that are already open on a
+ * descriptor. `resolved` keeps the answers for one set of open files, as many
+ * descriptors can be copies of the same one.
  */
-function outputTargets(target, openFiles) {
-  while (target?.from !== undefined) {
-    const open = openFiles(target.from);
-    // The shell opened these files earlier. The command does not truncate them.
-    if (open !== undefined) return [...open].map((text) => ({ text, append: true }));
-    if (!('otherwise' in target)) return target.from === 1 ? undefined : [];
-    target = target.otherwise;
-  }
+function outputTargets(target, fd, openFiles, context, resolved = new Map()) {
   if (target === undefined) return undefined;
   if (target === null) return [];
-  const fd = fdFileNumber(target.text);
-  return fd === null ? [target] : outputTargets({ from: fd }, openFiles) ?? [];
+  if (!resolved.has(target)) {
+    const files = new Map();
+    const add = (file) => { if (!files.has(file.text)) files.set(file.text, file); };
+    // The shell opened these files earlier. The command does not truncate them.
+    const addOpen = (texts) => { if (chargeAnalysisWork(context, texts.size)) for (const text of texts) add({ text, append: true }); };
+    let unopened = null;
+    for (let current = target; current !== null && current !== undefined && chargeAnalysisWork(context, 1); current = current.otherwise) {
+      if (current.from === undefined) {
+        // A later command can read the same descriptor by its path.
+        add(current);
+        const source = fdFileNumber(current.text);
+        if (source !== null) addOpen(openFiles(source) ?? new Set());
+        break;
+      }
+      const open = openFiles(current.from);
+      if (open !== undefined) addOpen(open);
+      else if (!('otherwise' in current)) unopened = current.from;
+    }
+    resolved.set(target, { targets: [...files.values()], unopened });
+  }
+  const { targets, unopened } = resolved.get(target);
+  // A copy of an output that nothing redirected ends what was open here.
+  return targets.length === 0 && unopened === fd ? undefined : targets;
 }
 
 /** True when this cat command copies its standard input rather than a file argument. */
@@ -4078,7 +4105,7 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, preCo
   if (candidate === undefined || QUIET_COMMANDS.has(candidate.baseName) || DIGEST_COMMANDS.has(candidate.baseName)) return;
   const copies = candidate.baseName === 'cat' && catCopiesStdin(words, candidate.effectiveIndex);
   if (candidate.baseName === 'cat' && !copies) return;
-  const targets = candidate.baseName === 'tee' ? [...stdoutTargets, ...teeTargets(words, candidate.effectiveIndex).flatMap((target) => outputTargets(target, openFiles) ?? [])] : stdoutTargets;
+  const targets = candidate.baseName === 'tee' ? [...stdoutTargets, ...teeTargets(words, candidate.effectiveIndex).flatMap((target) => outputTargets(target, null, openFiles, context))] : stdoutTargets;
   if (targets.length === 0) return;
   // A function with this name can print something else, or run after the real command did.
   const redefined = context.functionNames.has(candidate.commandName);
@@ -4120,6 +4147,27 @@ function fileInputUse(command, words, state, context) {
     if (stored !== null && stored !== undefined) found = strongerUse(found, stored);
   }
   return found;
+}
+
+// Filters that read the standard input only without a file, and the operands they take before one.
+const OPERANDS_BEFORE_FILES = new Map([
+  ['cat', 0], ['cut', 0], ['head', 0], ['sort', 0], ['tac', 0], ['tail', 0], ['uniq', 0], ['awk', 1], ['grep', 1], ['jq', 1], ['sed', 1],
+]);
+
+/** False when a filter surely reads only the files it names, as in `sort list.txt < other.txt`. */
+function mayReadStdin(command, words, context) {
+  const { candidates, identityCertain } = command.classification;
+  if (candidates.length !== 1 || identityCertain !== true || context.functionNames?.has(candidates[0].commandName)) return true;
+  const { baseName, effectiveIndex } = candidates[0];
+  const before = OPERANDS_BEFORE_FILES.get(baseName);
+  const operands = words.slice(effectiveIndex + 1).map(staticWordText);
+  if (before === undefined || operands.some((text) => text === null || text === '-' || text === '/dev/stdin' || fdFileNumber(text) !== null)) return true;
+  const files = operands.filter((text, index) => {
+    const previous = operands[index - 1] ?? '';
+    // The word behind an option can be its value. No option of cat has one.
+    return !text.startsWith('-') && (baseName === 'cat' || previous === '--' || !previous.startsWith('-'));
+  });
+  return files.length <= before;
 }
 
 /** Attacker text in a file that a redirection such as `< file` opens as the standard input. */
@@ -4615,8 +4663,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
     for (const [depth, frame] of frames.entries()) {
       if (frame.openOutputs !== undefined) continue;
       const opened = new Map();
+      const resolved = new Map();
       for (const [fd, target] of frame.outputs ?? []) {
-        const targets = outputTargets(target, (from) => openOutputs(from, depth));
+        const targets = outputTargets(target, fd, (from) => openOutputs(from, depth), context, resolved);
         if (targets === undefined) continue;
         if (!chargeAnalysisWork(context, targets.length)) return;
         opened.set(fd, new Set(targets.map(({ text }) => text)));
@@ -4626,7 +4675,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const redirectedOutputs = outputRedirections(command);
     // Behind a pipe, the output from outside is not the one of this command.
     const commandOutputs = (fd) => (fd === 1 && command.pipesToNext === true ? undefined : openOutputs(fd));
-    const stdoutTargets = outputTargets(redirectedOutputs.get(1) ?? (redirectedOutputs.has(1) ? null : { from: 1 }), commandOutputs) ?? [];
+    const stdoutTargets = outputTargets(redirectedOutputs.get(1) ?? (redirectedOutputs.has(1) ? null : { from: 1 }), 1, commandOutputs, context) ?? [];
     if (!chargeAnalysisWork(context, stdoutTargets.length)) return;
     // A pipe takes the place of the standard input from outside.
     // The commands in front of the pipe still have it.
@@ -4643,8 +4692,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
     if (bareExec) {
       const ownShell = frames.some((frame) => frame.ownShell === true);
       const changes = [];
+      const resolved = new Map();
       for (const [fd, target] of command.ownShell ? [] : redirectedOutputs) {
-        const targets = outputTargets(target, openOutputs);
+        const targets = outputTargets(target, fd, openOutputs, context, resolved);
         // A function may never run, so its own output does not become the output of the script.
         if (targets === undefined || (fd === 1 && command.inFunctionBody)) continue;
         const files = new Set(targets.map(({ text }) => text));
@@ -4693,12 +4743,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const roleOf = (candidate) => (functions.has(candidate.commandName) || context.functionNames.has(candidate.commandName) ? (context.functionsRunInput ? 'code' : 'data') : inputRole(words, candidate));
     const unnamed = candidates.length === 0 && words.length > 0 && !bareExec && classification.assignmentOnly !== true && classification.frameOps.length === 0;
     const unsafeReader = unnamed ? { role: null, name: null } : candidates.map((candidate) => ({ role: roleOf(candidate), name: candidate.commandName })).sort((left, right) => (left.role === 'code' ? -1 : right.role === 'code' ? 1 : 0)).find(({ role }) => role !== 'data');
-    // A here-string is reported with its word below.
-    const heredocInput = command.some((item) => item.type === 'redirection-operator' && context.heredocsByOperator.get(item.token.start)?.shellFed === false);
-    if (unsafeReader?.role === 'code' && heredocInput && useRank(directInputUses.get(0) ?? null) === 3) {
-      addEvent(events, directInputUses.get(0).part, directInputUses.get(0).provenance, 'shell-input', unsafeReader.name);
-    }
-    if (unsafeReader !== undefined && !directInputUses.has(0)) {
+    // A here-string is reported with its word below. A here-document is not.
+    if (unsafeReader !== undefined && (!directInputUses.has(0) || readsHeredoc(command, context))) {
       const redirected = fdDuplications(command).some(({ targetFd }) => targetFd === 0);
       const use = strongerUse(operandFdUse(words, inputAtFd), callsFunction ? strongestFdUse(fdInputs) : stdinInputUse);
       if (useRank(use) === 3 && (unsafeReader.role === 'code' || redirected)) addEvent(events, use.part, use.provenance, 'shell-input', unsafeReader.name);

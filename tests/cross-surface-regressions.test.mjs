@@ -3514,10 +3514,67 @@ test('a function named echo or printf does not hide what its arguments write', (
     'echo "$TAINTED" > fixture.sh\necho() { :; }\necho fixed > fixture.sh',
     // The function can copy its input instead.
     'echo() { cat; }\necho <<< "$TAINTED" > fixture.sh',
+    'echo() { cat; }\nprintf "%s" "$TAINTED" | echo > fixture.sh',
     'cat <<< "$TAINTED" > input.txt\nprintf() { cat; }\nprintf fixed < input.txt > fixture.sh',
   ]) assert.ok(runsFixture(script), script);
   for (const script of ['echo() { builtin echo "$@"; }\necho fixed > fixture.sh', 'echo() { builtin echo "$@"; }\necho "$TAINTED"']) {
     assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+  }
+});
+
+test('a named descriptor can also be the output from before it', () => {
+  for (const script of [
+    'if test -n "$VERBOSE"; then exec {fd}> log.txt; else fd=1; fi\nexec > fixture.sh\necho "$TAINTED" >&$fd',
+    'exec {fd}> log.txt\nexec > fixture.sh\nfd=1\necho "$TAINTED" >&$fd',
+    'exec {fd}> log.txt\necho "$TAINTED" > fixture.sh >&$fd',
+    'exec {fd}> log.txt\n{ echo "$TAINTED" >&$fd; } > fixture.sh',
+    'exec {fd}> fixture.sh\necho "$TAINTED" > log.txt >&$fd',
+  ]) assert.ok(runsFixture(script), script);
+});
+
+test('a copy of the original output ends what a descriptor had open', () => {
+  for (const script of [
+    'exec 3> fixture.sh\nexec 3>&1\necho "$TAINTED" >&3',
+    'exec 3> fixture.sh\n{ echo "$TAINTED" >&3; } 3>&1',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+  for (const script of [
+    'exec 3> fixture.sh\nif test -n "$FLAG"; then exec 3>&1; fi\necho "$TAINTED" >&3',
+    'exec > fixture.sh\nexec 3>&1\necho "$TAINTED" >&3',
+  ]) assert.ok(runsFixture(script), script);
+});
+
+test('a here-document does not hide a script on another descriptor', () => {
+  const file = 'echo "$TAINTED" > tool.py\n';
+  for (const script of [
+    file + 'exec 3< tool.py\npython3 /dev/fd/3 <<EOF\nfixed\nEOF',
+    file + "exec 3< tool.py\npython3 /dev/fd/3 <<'EOF'\nfixed\nEOF",
+    file + 'python3 /dev/fd/3 3< tool.py <<EOF\nfixed\nEOF',
+    file + 'run() { bash /dev/fd/3; }\nexec 3< tool.py\nrun <<EOF\nfixed\nEOF',
+  ]) assert.ok(events(script).some(({ kind }) => kind === 'shell-input'), script);
+  for (const script of [
+    'exec 3< tool.py\npython3 /dev/fd/3 <<EOF\nfixed\nEOF',
+    "echo \"$TAINTED\" | python3 - <<'EOF'\nfixed\nEOF",
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('text written to a descriptor path is found under that path too', () => {
+  for (const script of [
+    'exec 3<> notes.txt\necho "$TAINTED" > /dev/fd/3\nbash < /dev/fd/3',
+    'exec 3<> notes.txt\necho "$TAINTED" | tee /dev/fd/3\nbash < /dev/fd/3',
+    '{ echo "$TAINTED" > /dev/fd/3; bash < /dev/fd/3; } 3<> notes.txt',
+    'echo "$TAINTED" > /dev/fd/3\nbash < /dev/fd/3',
+    'exec 3<> notes.txt\necho "$TAINTED" > /dev/fd/3\ncp /dev/fd/3 fixture.sh\nbash fixture.sh',
+    'exec 3<> fixture.sh\necho "$TAINTED" > /dev/fd/3\nbash fixture.sh',
+  ]) assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+});
+
+test('a filter that names its files does not read a redirected one', () => {
+  const run = (command) => events('echo "$TAINTED" > notes.txt\nvalue=$(' + command + ' < notes.txt)\neval "$value"');
+  for (const command of ['cat fixed.txt', 'cat -- fixed.txt', 'sort fixed.txt', 'sed s/a/b/ fixed.txt', 'grep -v a fixed.txt other.txt']) {
+    assert.deepEqual(run(command), [], command);
+  }
+  for (const command of ['cat -', 'cat fixed.txt -', 'cat /dev/stdin', 'cat "$FILE"', 'sort -r', 'sort -t , -k 2', 'head -n 1', 'sed s/a/b/', 'grep -v a', 'cut -d " " -f 1', 'awk 1', 'tr a b']) {
+    assert.ok(run(command).length > 0, command);
   }
 });
 
