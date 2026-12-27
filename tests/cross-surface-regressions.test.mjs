@@ -3952,6 +3952,55 @@ test('fixed text that names an untrusted variable is judged like bash -c where t
   assert.deepEqual(kinds(`echo 'bash f.sh; ls $TAINTED; ./f.sh' > f.sh\nbash f.sh`), ['unquoted']);
 });
 
+test('an export in a subshell or in a function that nothing calls does not reach the new shell', () => {
+  const run = (script) => events(`COPY="$TAINTED"\n${script}\necho 'ls $COPY' > f.sh\nbash f.sh`).length;
+  for (const script of [
+    '(export COPY)', '(cd d; export COPY)', '( (export COPY) )', 'x=$(export COPY)', "bash -c 'export COPY'", 'export COPY | cat', '{ export COPY; } | cat',
+    'f() { export COPY; }', 'f()\n{\n  export COPY\n}', 'function f {\n  export COPY\n}', 'f() ( export COPY )\nf', 'f() { (export COPY); }\nf',
+  ]) assert.equal(run(script), 0, script);
+  for (const script of [
+    'export COPY', '{ export COPY; }', 'test -f a && export COPY', "eval 'export COPY'", 'cd d\nexport COPY\ncd ..', '(export COPY)\nexport COPY',
+    'f() { export COPY; }\nf', 'function f {\n  export COPY\n}\nf', 'g() { export COPY; }\nf() { g; }\nf', 'f() { cd d; export COPY; cd ..; }\nf',
+  ]) assert.equal(run(script), 1, script);
+  // The file can also be run in the subshell or in the function.
+  for (const script of [
+    `(export COPY; echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `(cd d; export COPY; (echo 'ls $COPY' > f.sh; bash f.sh))`,
+    `export COPY\n(echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `f() { export COPY; echo 'ls $COPY' > f.sh; bash f.sh; }\nf`,
+  ]) assert.equal(events(`COPY="$TAINTED"\n${script}`).length, 1, script);
+  assert.equal(events(`COPY="$TAINTED"\n(export COPY)\n(echo 'ls $COPY' > f.sh; bash f.sh)`).length, 0);
+});
+
+test('a use in fixed text is reported at its place in the script', () => {
+  for (const script of [
+    `printf '%s\\n' \\\n  'set -e' \\\n  'echo aaaaaaaaaaaaaaaaaaaaaaaa' \\\n  'a' \\\n  'b' \\\n  'eval $TAINTED' > f.sh\nbash f.sh`,
+    `echo 'ls' \\\n    'a' \\\n    'b' '$TAINTED' > f.sh\nbash f.sh`,
+    `printf '%s\\n' 'a' \\\n  'b' > f.sh\nprintf '%s\\n' 'c' \\\n  'ls $TAINTED' >> f.sh\nbash f.sh`,
+    `cat > f.sh <<-'EOF'\n\t\tset -e\n\n\techo a\n\t\tls $TAINTED\n\tEOF\nbash f.sh`,
+  ]) {
+    const found = events(script);
+    assert.deepEqual(found.map(({ start, end }) => [start, script.slice(start, end)]), [[script.indexOf('$TAINTED'), '$TAINTED']], script);
+  }
+});
+
+test('the tabs that <<- removes are not in the script file', () => {
+  assert.deepEqual(events(`cat > f <<-'EOF'\n\t#!/usr/bin/env python3\n\tprint($TAINTED)\n\tEOF\n./f`), []);
+  assert.equal(events(`cat > f <<-'EOF'\n\t#!/bin/sh\n\tls $TAINTED\n\tEOF\n./f`).length, 1);
+});
+
+test('a script file that runs twice is judged with the arguments of each run', () => {
+  const run = (script) => analyzeShellTaint(`echo 'ls $1' > f.sh\n${script}`, ['A', 'B'].map((name) => ({ name, sourceEnv: name }))).events.map(({ sourceEnv }) => sourceEnv);
+  assert.deepEqual(run('bash f.sh "$A"\nbash f.sh "$B"'), ['A', 'B']);
+  assert.deepEqual(run('bash f.sh "$A"\nbash f.sh "$A"'), ['A']);
+});
+
+test('install -S is followed with and without a value', () => {
+  for (const options of ['-S', '-S .bak', '-S -m 755', '-m 755 -S', '-CS', '-S .bak -m 755']) {
+    assert.equal(events(`echo "$TAINTED" > f.sh\ninstall ${options} f.sh g.sh\nbash g.sh`).length, 1, options);
+  }
+});
+
 test('an emptied file is the same file under another spelling of its path', () => {
   const run = (script) => events('echo "$TAINTED" > f.sh\n' + script).filter(({ kind }) => kind === 'shell-input');
   for (const script of [
@@ -4055,6 +4104,14 @@ test('odd file names do not stop the scan', () => {
     for (const script of [`echo "$TAINTED" > ${name}\nbash ${name}\n${name}`, `cd ${name}\npushd ${name}\npopd\npopd\ncd -\necho "$TAINTED" > f.sh\n./f.sh`, `cd\ncd -\npopd\npushd\npushd +1\ncd a b\ncd -- ${name}`]) {
       assert.ok(Array.isArray(events(script)), script.slice(0, 80));
     }
+  }
+});
+
+test('a file name with a substitution that holds no command does not stop the scan', () => {
+  const kinds = (script) => events(script).map(({ kind }) => kind);
+  assert.deepEqual(kinds('eval "$TAINTED" | tee "$(\n)"'), ['dangerous-consumer']);
+  for (const script of ['echo x > "$(\n)"', '`)', 'echo ${y#$(`\n', '"$(\n)/f.sh"', 'cd "$(\n)"', 'cp "$(;)" "$(&)"', 'install -m 1 `|` f.sh', '. "$(\n)"', 'bash "$(<)"', ': > "$(\n)"']) {
+    assert.deepEqual(kinds(`eval "$TAINTED"\n${script}`), ['dangerous-consumer'], script);
   }
 });
 

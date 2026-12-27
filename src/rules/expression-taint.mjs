@@ -770,7 +770,7 @@ function isHereStringTarget(command, index, item) {
 function fileKey(word) {
   return staticWordText(word) ?? word.parts.map((part) => {
     if (part.kind === 'literal' && part.name === undefined) return part.text;
-    if (part.kind === 'substitution' && part.tokens.length === 1 && staticWordText(part.tokens[0]) === 'pwd') return '\u0000PWD\u0000';
+    if (part.kind === 'substitution' && part.tokens.length === 1 && part.tokens[0].type === 'word' && staticWordText(part.tokens[0]) === 'pwd') return '\u0000PWD\u0000';
     // "${PWD%/*}" is another folder.
     const changed = /^(?:PWD|HOME)$/.test(part.name) && part.arrayOperation === true && part.whenEmpty !== true;
     return `\u0000${part.name ?? part.start}${changed ? '%' : ''}\u0000`;
@@ -816,7 +816,7 @@ function unknownFolder(folder, start) {
 function folderBehind(command, words, commandIndex, folder, fixedValue) {
   const next = folderAfter(words, commandIndex, folder, fixedValue);
   const isCertain = command.executionCertain === true && !command.operatorsBehind.includes('||');
-  return { ...next, unsure: !isCertain || (folder.unsure === true && !next.path.startsWith('/')) };
+  return { ...next, unsure: !isCertain || (folder.unsure === true && !next.path.startsWith('/')), exported: folder.exported };
 }
 
 function folderAfter(words, commandIndex, folder, fixedValue) {
@@ -1142,6 +1142,7 @@ class HereDocuments {
         expands: !operator.quoted,
         operatorStart,
         shellFed: operator.shellFed,
+        stripTabs: operator.stripTabs,
         bodyStart,
         contentEnd: close === null ? this.text.length : close.start,
         maskStart: bodyStart,
@@ -2297,11 +2298,18 @@ function splitSimpleCommands(tokens, bashArrays = false) {
 class WrittenFiles {
   constructor(outer = null) {
     this.outer = outer;
-    this.folder = outer?.folder ?? START_FOLDER;
+    // The names that a new shell gets. Like the folder, a subshell keeps its changes to itself.
+    this.exported = { names: new Set(), outer: outer?.folder.exported ?? null };
+    this.folder = { ...(outer?.folder ?? START_FOLDER), exported: this.exported };
     this.fixedValue = outer?.fixedValue;
     this.byName = new Map();
     this.byPath = new Map();
     this.textByPath = new Map();
+  }
+
+  isExported(name) {
+    for (let scope = this.folder.exported; scope !== null; scope = scope.outer) if (scope.names.has(name)) return true;
+    return false;
   }
 
   /** The fixed text of a file, as pieces that point to the one before. */
@@ -4411,7 +4419,10 @@ function maySetNoclobber(words, commandIndex) {
   return false;
 }
 
-/** The fixed text that echo, printf, or cat and tee with a quoted here-document write, or null. */
+/**
+ * The fixed text that echo, printf, or cat and tee with a quoted here-document
+ * write, or null. `spots` say where the text from a place on is in the script.
+ */
 function fixedOutputText(command, words, { baseName, effectiveIndex }, context) {
   if (!ARGUMENT_COPIES.has(baseName)) {
     if (baseName !== 'cat' && baseName !== 'tee') return null;
@@ -4421,7 +4432,17 @@ function fixedOutputText(command, words, { baseName, effectiveIndex }, context) 
       if (item.type === 'redirection-operator' && redirectionFdBefore(command, index) === 0) heredoc = context.heredocsByOperator.get(item.token.start) ?? heredoc;
     }
     if (heredoc === null || heredoc.expands || heredoc.shellFed) return null;
-    return { text: context.script.slice(heredoc.bodyStart, heredoc.contentEnd), start: heredoc.baseOffset + heredoc.bodyStart };
+    const start = heredoc.baseOffset + heredoc.bodyStart;
+    const body = context.script.slice(heredoc.bodyStart, heredoc.contentEnd);
+    if (!heredoc.stripTabs) return { text: body, spots: [{ at: 0, start }] };
+    const spots = [];
+    let removed = 0;
+    const text = body.replace(/^\t+/gm, (tabs, place) => {
+      spots.push({ at: place - removed, start: start + place + tabs.length });
+      removed += tabs.length;
+      return '';
+    });
+    return { text, spots: spots[0]?.at === 0 ? spots : [{ at: 0, start }, ...spots] };
   }
   let args = words.slice(effectiveIndex + 1);
   if (!args.every(isFixedWord)) return null;
@@ -4430,7 +4451,13 @@ function fixedOutputText(command, words, { baseName, effectiveIndex }, context) 
   else if (args.length !== 1 || /%/.test(staticWordText(args[0]))) return null;
   // The blank keeps the places of the text behind a line break.
   const text = args.map((word) => staticWordText(word).replace(/\\n/g, ' \n')).join(baseName === 'echo' ? ' ' : '\n');
-  return args.length === 0 ? null : { text, start: args[0].parts[0]?.start ?? args[0].start };
+  const spots = [];
+  let at = 0;
+  for (const word of args) {
+    spots.push({ at, start: word.parts[0]?.start ?? word.start });
+    at += staticWordText(word).length + 1;
+  }
+  return args.length === 0 ? null : { text, spots };
 }
 
 /** Remember what a command such as `cat input > file` or `tee file` put into a file. */
@@ -4443,8 +4470,11 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
   if (copy !== undefined) {
     const operands = words.slice(copy.effectiveIndex + 1).map(fileKey);
     // The word behind `install -m` is a mode and no file.
-    const isValue = (index) => copy.baseName === 'install' && /^(?:-[A-Za-z]*[gmoS]|--(?:group|mode|owner|suffix))$/.test(operands[index - 1] ?? '');
-    const files = operands.filter((text, index) => !text.startsWith('-') && !isValue(index));
+    const isValue = (index, options) => copy.baseName === 'install' && options.test(operands[index - 1] ?? '');
+    const filesWith = (options) => operands.filter((text, index) => !text.startsWith('-') && !isValue(index, options));
+    // -S has a value in GNU install and none on macOS.
+    const all = filesWith(/^(?:-[A-Za-z]*[gmoS]|--(?:group|mode|owner|suffix))$/);
+    const files = all.length === 1 ? filesWith(/^(?:-[A-Za-z]*[gmo]|--(?:group|mode|owner|suffix))$/) : all;
     const use = files.length === 2 ? state.getFile(files[0]) : null;
     if (use !== null && use !== undefined) state.setFile(files[1], use);
     const fixedText = files.length === 2 ? state.files.text(files[0]) : null;
@@ -4867,7 +4897,7 @@ function analyzeWrittenScript(words, commandIndex, file, state, events, context)
   const { writtenScripts } = context;
   const last = writtenScripts === null ? null : state.files.text(file.name);
   if (last === null || !last.expands) return;
-  const { budget, exported, seen } = writtenScripts;
+  const { budget, seen } = writtenScripts;
   const pieces = [];
   for (let piece = last; piece !== null && spendBudget(budget); piece = piece.before) pieces.push(piece);
   pieces.reverse();
@@ -4882,7 +4912,7 @@ function analyzeWrittenScript(words, commandIndex, file, state, events, context)
   let nested = new TaintState(state);
   if (shell !== null) {
     nested = nestedShellState(words, file.index - 1, commandIndex, state, context);
-    nested.outer = { get: (name) => (exported.has(name) ? state.get(name) : undefined) };
+    nested.outer = { get: (name) => (state.files.isExported(name) ? state.get(name) : undefined) };
   }
   const found = [];
   const diagnostics = [];
@@ -4892,19 +4922,39 @@ function analyzeWrittenScript(words, commandIndex, file, state, events, context)
     bashArrays: shell === null ? context.bashArrays : shell === 'bash', doubleBrackets: shell === null ? context.doubleBrackets : DOUBLE_BRACKET_SHELLS.has(shell),
   });
   if (budget.remaining === 0) noteWorkLimit(context.diagnostics, budget);
+  if (found.length === 0) return;
+  const spots = [];
+  let length = 0;
+  for (const piece of pieces) {
+    for (const { at, start } of piece.spots) spots.push({ at: length + at, start });
+    length += piece.text.length + 1;
+  }
   const place = (offset) => {
     if (offset === null || offset < WRITTEN_TEXT_OFFSET) return offset;
-    let left = offset - WRITTEN_TEXT_OFFSET;
-    let index = 0;
-    for (; index < pieces.length - 1 && left > pieces[index].text.length; index += 1) left -= pieces[index].text.length + 1;
-    return pieces[index].start + left;
+    const at = offset - WRITTEN_TEXT_OFFSET;
+    let low = 0;
+    for (let high = spots.length; high - low > 1;) {
+      const middle = (low + high) >> 1;
+      if (spots[middle].at <= at) low = middle;
+      else high = middle;
+    }
+    return spots[low].start + at - spots[low].at;
   };
   for (const event of found) {
     const start = place(event.start);
-    if (seen.has(start)) continue;
-    seen.add(start);
+    // Run again with other arguments, the same place can use another value.
+    const key = `${start} ${event.sourceEnv}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     events.push({ ...event, start, end: place(event.end), copyStart: place(event.copyStart), copyEnd: place(event.copyEnd) });
   }
+}
+
+/** How often a script has each word that can be the name of a function. */
+function countWords(script) {
+  const counts = new Map();
+  for (const [word] of script.matchAll(/[^\s"'`\\$=*?![\]{}<>|&;()]+/g)) counts.set(word, (counts.get(word) ?? 0) + 1);
+  return counts;
 }
 
 /** The innermost block around a command that has a shell of its own, or null. */
@@ -4978,6 +5028,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
   // Where the script is. A subshell and a function body have a place of their own.
   let scriptFolder = state.files.folder;
   const bodyFolders = new Map();
+  // The name of each function body, and how often the script has that word. Once means that nothing calls it.
+  const bodyNames = new Map();
+  let definedName;
+  const wordCounts = functions.size === 0 ? new Map() : countWords(context.script);
   // What a subshell changed with a builtin, to be put back behind it.
   const subshells = [];
   // Descriptors that the command around this code already opened, and later the
@@ -5017,6 +5071,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const wordIndexes = new Map(words.map((word, index) => [word, index]));
     const classification = command.classification ?? classifyCommand(words);
     const resolved = commandResolution(classification);
+    const defines = command.operatorsBehind[0] === '(' && command.operatorsBehind[1] === ')';
+    if (unquotedStaticWordText(words[0]) === 'function') definedName = staticWordText(words[1]);
+    else if (defines) definedName = resolved.commandName;
+    if (command.inFunctionBody && !bodyNames.has(command.functionBody)) bodyNames.set(command.functionBody, definedName);
     const isDoubleBracketTest = words.some((word) => word.testRegion === true && unquotedStaticWordText(word) === '[[');
     const testRoles = isDoubleBracketTest ? testCommandRoles(words) : null;
     const shTestRoles = !isDoubleBracketTest && resolved.baseName === '[[' ? testCommandRoles(words) : null;
@@ -5112,6 +5170,17 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (provenance === undefined) state.delete(name);
       else state.set(name, provenance);
       noteTaintAdditionForCommand(command, name);
+    };
+    const exportNames = (names) => {
+      // Nothing calls the function that this is in.
+      if (command.ownShell || (command.inFunctionBody && wordCounts.get(bodyNames.get(command.functionBody)) === 1)) return;
+      const frame = shellFrame(command);
+      if (frame !== null && frame.exported === undefined) {
+        frame.exported = { names: new Set(), outer: state.files.folder.exported };
+        frame.folder = { ...state.files.folder, exported: frame.exported };
+      }
+      const { exported } = frame ?? state.files;
+      for (const name of names) exported.names.add(name);
     };
     // The text that a name already has stays when this may not replace it.
     const addTaint = (name, provenance, replaces) => {
@@ -5438,6 +5507,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         const nested = new TaintState(preCommandState);
         analyzeNestedShellCode(word, nested, events, context, null);
         nested.files.passOn(context);
+        exportNames(nested.files.exported.names);
       }
       if (wordIndex === trapped && wordIndex !== -1) {
         // It runs when the names can have other values.
@@ -5461,7 +5531,6 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const fileUse = file === null ? null : state.files.run(file);
     if (useRank(fileUse) === 3) addEvent(events, fileUse.part, fileUse.provenance, 'shell-input', 'the shell');
 
-    const defines = command.operatorsBehind[0] === '(' && command.operatorsBehind[1] === ')';
     const moves = callsFunction ? context.functionsMove && !defines : FOLDER_COMMANDS.has(resolved.commandName);
     if (moves && !command.ownShell) {
       const { folder } = state.files;
@@ -5473,7 +5542,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     }
 
     if (resolved.commandName === 'export' || (LOCAL_DECLARATIONS.has(resolved.commandName) && /^-\w*x/.test(staticWordText(words[resolved.effectiveIndex + 1]) ?? ''))) {
-      for (const word of words.slice(resolved.effectiveIndex + 1)) context.writtenScripts?.exported.add(assignmentInfo(word)?.name ?? staticWordText(word));
+      exportNames(words.slice(resolved.effectiveIndex + 1).map((word) => assignmentInfo(word)?.name ?? staticWordText(word)));
     }
 
     if (LOCAL_DECLARATIONS.has(resolved.commandName)) {
@@ -5739,8 +5808,9 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash', noclob
   const events = [];
   const diagnostics = [];
   const unproven = [];
-  // The names that another shell gets from this one, and the work for the scripts that this one writes.
-  const writtenScripts = { budget: { remaining: 50000 }, exported: new Set(state.own.keys()), seen: new Set() };
+  for (const name of state.own.keys()) state.files.exported.names.add(name);
+  // The work for the scripts that this one writes, and the uses found in them.
+  const writtenScripts = { budget: { remaining: 50000 }, seen: new Set() };
   const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, unproven, writtenScripts, noclobber, bashArrays: shell === 'bash', doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
   // A here-string that is not certain to be data is reported, unless a use of the same text is.
   for (const { part, provenance } of unproven) {
