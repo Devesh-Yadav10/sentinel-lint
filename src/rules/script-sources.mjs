@@ -33,8 +33,8 @@ const CMD_VARIABLES = new Set(['CD', 'CMDCMDLINE', 'COMSPEC', 'DATE', 'ERRORLEVE
 // Ways to reach the environment, or text from elsewhere, without a name behind a dollar sign.
 const OTHER_TEXT_RE = new RegExp([
   /\b(?:environ|ENVIRON|getenv|getline)\b|\bprocess\.env\b|\bENV[[{]|%ENV\b/,
-  /(?<![\w.$-])env(?![\w-])/,
-  /(?<![\w./$-])(?:printenv|envsubst|source|read|mapfile|readarray|select|getopts|compgen|coproc|let)(?![\w./=:-])/,
+  /(?<![\w.$-])(?:env|printenv|envsubst)(?![\w-])/,
+  /(?<![\w./$-])(?:source|read|mapfile|readarray|select|getopts|compgen|coproc|let)(?![\w./=:-])/,
   /(?:^|[;|&({`!]|\b(?:then|do|else|if|elif|while|until|time|command|builtin)[ \t])[ \t]*["'\\]?\.["']?[ \t]/,
   /\b(?:declare|local|typeset|export|readonly)[ \t]+-\w*[inp]/,
 ].map(({ source }) => source).join('|'), 'm');
@@ -77,10 +77,10 @@ function isHarmlessOutput(command) {
     if (index < words.length && words[index] !== '|') continue;
     const [name, ...rest] = words.slice(start, index);
     if (start === 0) {
-      if (!PRINTS_RE.test(name) || (name === 'date' && rest.some((word) => /^-[frI]*[fr]|^--(?:file|reference)/.test(word)))) return false;
+      if (!PRINTS_RE.test(name) || (name === 'date' && rest.some((word) => /^-\w*[fr]|^--(?:file|reference)/.test(word)))) return false;
     } else {
       const most = FILTER_OPERANDS.get(name);
-      if (most === undefined || rest.some((word) => /^--/.test(word) || (name !== 'cut' && /^-\w*[fr]/i.test(word) && name !== 'awk'))) return false;
+      if (most === undefined || rest.some((word) => /^--/.test(word) || (name === 'awk' ? /^-[^F]/.test(word) : name !== 'cut' && /^-\w*[fr]/i.test(word)) || (name === 'grep' && /^-\w*e/.test(word)))) return false;
       const operands = rest.filter((word, at) => {
         const option = /^-[A-Za-z]*([A-Za-z])$/.exec(rest[at - 1] ?? '')?.[1];
         return !word.startsWith('-') && !(/[cfkn]/.test(option) && /^\d[\d,-]*$/.test(word)) && !(option === { awk: 'F', cut: 'd', sort: 't' }[name] && option !== undefined);
@@ -93,13 +93,13 @@ function isHarmlessOutput(command) {
 }
 
 /** One character for a piece of the script, and the variables in it. */
-const shortened = (piece, pattern = new RegExp(`\\$\\{?#?(${NAME})`, 'g')) => OUTPUT + [...piece.matchAll(pattern)].map((match) => `\${${match[1]}}`).join('');
+const shortened = (piece, pattern = new RegExp(`\\$\\{?#?(${NAME})`, 'g')) => OUTPUT + [...piece.matchAll(pattern)].map((match) => ['$', '{', match[1], '}'].join('')).join('');
 const ANY_NAME_RE = () => /(?<![\w])([A-Za-z_]\w*)/g;
 
-/** The script without its comments. Text of a heredoc and `$'...'` have other rules, so nothing goes from those. */
+/** The script without its comments. The text of a heredoc has none, so nothing goes from a script with one. */
 function withoutComments(text) {
-  if (/<<|\$'/.test(text)) return text;
-  return text.replace(/'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^]|\$\{[^}\n]{0,200}\}|(?<![^\s;&|()])#[^\n]*/g, (part) => (part.startsWith('#') ? '' : part));
+  if (text.includes('<<')) return text;
+  return text.replace(/\$'(?:[^'\\]|\\[^])*'|'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^]|\$\{[^}\n]{0,200}\}|(?<![^\s;&|()])#[^\n]*/g, (part) => (part.startsWith('#') ? '' : part));
 }
 
 /** True when a loop, a list or a variable takes the names of files, now or where it is used without quotes. */
@@ -114,9 +114,35 @@ function namesFiles(text) {
   });
 }
 
-/** False for a line that sends more than echo, printf or its own text to the files of the runner. */
+/** The script without messages for the log, whose words are not commands: `echo "Released from source"`. */
+const withoutMessages = (text) => text.replace(/^([ \t]*echo[ \t]+)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*')(?=[ \t]*(?:;|$))/gm, '$1');
+
+const RUNNER_FILE_RE = /GITHUB_(?:ENV|PATH)\b|>[ \t]*["']?\uE000/;
+const PRINT_RE = /^(?:(?:echo|printf)\b[^|]*(?:\|[ \t]*tee\b[^|]*)?|cat[ \t]*(?:>>?[ \t]*\S+[ \t]*)?<<-?[^|]*)$/;
+
+/** False when more than echo, printf or a heredoc can write to the files that set variables for later steps. */
 function writesOnlyText(text) {
-  return text.replace(/\\\n/g, ' ').split('\n').every((line) => !/\bGITHUB_(?:ENV|PATH)\b/.test(line) || /^[ \t]*(?:(?:if|then|else|do|\[[^\]]*\][ \t]*&&)[ \t]+)*(?:echo|printf|cat[ \t]*(?:>>?[ \t]*\S+[ \t]*)?<<-?)[ \t]*[^|]*(?:\|[ \t]*tee\b[^|]*)?$/.test(line));
+  if (!RUNNER_FILE_RE.test(text)) return true;
+  const plain = text.replace(/\\\n/g, ' ').replace(/\\[^]|'[^']*'|"(?:[^"\\]|\\[^])*"/g, (part) => (RUNNER_FILE_RE.test(part) ? 'GITHUB_ENV' : '""'));
+  // For each open `{`: whether it has only such commands so far.
+  const groups = [];
+  for (const command of plain.split(/[\n;]|&&|\|\||(?<![<>])&(?!>)/)) {
+    let rest = command.trim().replace(/^(?:(?:if|then|elif|else|do|!)[ \t]+)+/, '');
+    if (/^\{(?:\s|$)/.test(rest)) {
+      groups.push(true);
+      rest = rest.slice(1).trim();
+    }
+    const writes = RUNNER_FILE_RE.test(rest);
+    if (/^\}/.test(rest)) {
+      const isText = groups.pop() === true;
+      if (writes && (!isText || rest.includes('|'))) return false;
+      if (!isText && groups.length > 0) groups[groups.length - 1] = false;
+    } else if (!PRINT_RE.test(rest)) {
+      if (writes) return false;
+      if (groups.length > 0 && !/^(?:$|#|\[|(?:then|else|fi)$|\w+=\S*$)/.test(rest)) groups[groups.length - 1] = false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -146,6 +172,18 @@ const FUNCTION = 'function{';
 const OPENS = new Map([['if', 'if'], [FUNCTION, '{'], ['while', 'loop'], ['until', 'loop'], ['for', 'loop'], ['case', 'case'], ['{', '{']]);
 const MAX_BLOCKS = 100;
 const CLOSES = new Map([['fi', 'if'], ['done', 'loop'], ['esac', 'case'], ['}', '{']]);
+
+/** The end of the line that has only this word, or -1. */
+function endOfHeredoc(text, from, mark, tabs) {
+  for (let start = from; start < text.length;) {
+    const next = text.indexOf('\n', start);
+    const end = next === -1 ? text.length : next;
+    const line = text.slice(start, end);
+    if ((tabs ? line.replace(/^\t+/, '') : line) === mark) return end;
+    start = end + 1;
+  }
+  return -1;
+}
 
 /**
  * Where a POSIX script surely gave a variable a value before a place: the ranges
@@ -189,10 +227,8 @@ function shellAssignments(text) {
     return ranges;
   };
 
-  // Quotes in these two follow other rules.
-  if (/\$['"]/.test(text)) return ranges;
   const heredocs = [];
-  const piece = /'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^]|<<<|<<-?[ \t]*(["']?)([\w.]+)\1|\n|;;|&&|\|\||[;&|()]|[ \t]+|(?<![^\s;&|()])#[^\n]*|[^\s'"\\;&|()#<]+|[#<]/y;
+  const piece = /\$'(?:[^'\\]|\\[^])*'|\$"(?:[^"\\]|\\[^])*"|'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^]|<<<|<<-?[ \t]*(["']?)([\w.]+)\1|\n|;;|&&|\|\||[;&|()]|[ \t]+|(?<![^\s;&|()])#[^\n]*|(?:\$(?!['"])|[^\s'"\\;&|()#<$])+|[#<]/y;
   let command = [];
   let commandStart = 0;
   let word = '';
@@ -285,10 +321,9 @@ function shellAssignments(text) {
       if (!endCommand(at, part)) return finish();
       if (part === '\n') {
         for (const { end: mark, tabs } of heredocs.splice(0)) {
-          const close = new RegExp(`^${tabs ? '\\t*' : ''}${mark.replace(/\./g, '\\.')}$`, 'gm');
-          close.lastIndex = piece.lastIndex;
-          if (close.exec(text) === null) return finish();
-          piece.lastIndex = Math.min(close.lastIndex + 1, text.length);
+          const last = endOfHeredoc(text, piece.lastIndex, mark, tabs);
+          if (last === -1) return finish();
+          piece.lastIndex = Math.min(last + 1, text.length);
         }
       }
     } else if (!part.startsWith('#') || word !== '') word += part;
@@ -301,7 +336,7 @@ function shellAssignments(text) {
 function readShell(given) {
   const text = simplified(withoutComments(given));
   if (/\$\(|`|[<>]\(/.test(text) || RUNS_OUTPUT_RE.test(text) || !writesOnlyText(text)) return { other: 'the output of a command' };
-  if (OTHER_TEXT_RE.test(text) || namesFiles(text) || new RegExp(`\\$\\{?[!#]?${EXPRESSION}|\\$\\{!|\\$\\{(?![\\w#@*?!$-])`).test(text)) return { other: 'text that is not followed' };
+  if (OTHER_TEXT_RE.test(withoutMessages(text)) || namesFiles(text) || new RegExp(`\\$\\{?[!#]?${EXPRESSION}|\\$\\{!|\\$\\{(?![\\w#@*?!$-])`).test(text)) return { other: 'text that is not followed' };
   const reads = [];
   for (const match of text.matchAll(new RegExp(`\\$\\{?#?(${NAME})`, 'g'))) reads.push({ name: match[1], at: match.index });
   for (const match of text.matchAll(/(?<![\w$])([A-Za-z_]\w*)["']?[ \t]+-(?:eq|ne|lt|le|gt|ge)\b|-(?:eq|ne|lt|le|gt|ge)[ \t]+["']?([A-Za-z_]\w*)/g)) reads.push({ name: match[1] ?? match[2], at: match.index });
@@ -310,7 +345,12 @@ function readShell(given) {
   return { reads, assigned: shellAssignments(text), isFixed: (name) => FIXED_VARIABLES.has(name) || SHELL_VARIABLES.has(name) };
 }
 
-const POWERSHELL_TEXT_RE = /^(?:\s|"(?:[^"`]|`[^])*"|'[^']*'|[\d.]|\$(?:env:)?\w+|\$\{(?:env:)?\w+\}|-f\b|-join\b|-replace\b|[+,]|@\(|\)|\uE000)*$/;
+/** True for text that has only strings, numbers, variables and what joins them. One pass, without going back. */
+function isPlainValue(text) {
+  const piece = /"(?:[^"`]|`[^])*"|'[^']*'|\$(?:env:)?\w+|\$\{(?:env:)?\w+\}|-(?:f|join|replace)\b|@\(|[\s\d.+,)\uE000]/y;
+  while (piece.lastIndex < text.length) if (!piece.test(text)) return false;
+  return true;
+}
 
 /** The same for PowerShell. Its own variables count when plain text is all that they get. */
 function readPowerShell(text) {
@@ -321,8 +361,9 @@ function readPowerShell(text) {
   for (const line of text.split(/[\n;]/)) {
     const found = /\$\{?[\w:]+\}?(?:\[[^\]]{0,200}\]|\.\w+)*\s*[-+*/%?]*=(?!=)/.exec(line);
     const value = found === null ? null : line.slice(found.index + found[0].length);
-    if (value !== null && (value.trim() === '' || !POWERSHELL_TEXT_RE.test(value))) return { other: 'the output of a command' };
+    if (value !== null && (value.trim() === '' || !isPlainValue(value))) return { other: 'the output of a command' };
   }
+  if (text.split(/[\n;]/).some((line) => RUNNER_FILE_RE.test(line) && !/^\s*(?:["'$]|(?:echo|Write-Output|Add-Content|Out-File)\b)/i.test(line))) return { other: 'the output of a command' };
   const reads = [];
   for (const match of text.matchAll(/\$\{?env:(\w+)/gi)) reads.push({ name: match[1], at: match.index });
   const assigned = new Map();
@@ -332,7 +373,7 @@ function readPowerShell(text) {
     if (!assigned.has(name)) {
       const lineStart = text.lastIndexOf('\n', match.index) + 1;
       const [value] = /^[^\n;]*/.exec(text.slice(match.index + match[0].length));
-      const isPlain = text.slice(lineStart, match.index).trim() === '' && !/[{}]/.test(text.slice(0, match.index).replace(/\$\{\w+\}/g, '')) && /^\s*=/.test(value) && POWERSHELL_TEXT_RE.test(value.replace(/^\s*=/, '')) && !new RegExp(`\\$\\{?${name}\\b`, 'i').test(value);
+      const isPlain = text.slice(lineStart, match.index).trim() === '' && !/[{}]/.test(text.slice(0, match.index).replace(/\$\{\w+\}/g, '')) && /^\s*=/.test(value) && isPlainValue(value.replace(/^\s*=/, '')) && !new RegExp(`\\$\\{?${name}\\b`, 'i').test(value);
       if (!isPlain) return { other: `the variable "${match[1]}"` };
       assigned.set(name, true);
     }
@@ -345,6 +386,7 @@ function readPowerShell(text) {
 /** The same for cmd. */
 function readCmd(text) {
   if (RUNS_OUTPUT_RE.test(text) || /%%[A-Za-z~]|%\uE000|!\uE000|\bset\s*"?\/p\b|\bcall\s+(?!:)|\bfor\s+\/f\b/i.test(text)) return { other: 'text that is not followed' };
+  if (text.split(/[\n&]/).some((line) => RUNNER_FILE_RE.test(line) && !/^[\s@(]*(?:>>?\s*\S+\s*)?echo\b/i.test(line))) return { other: 'the output of a command' };
   const reads = [];
   for (const match of text.matchAll(/%([^%\n:]+)(?::[^%\n]*)?%|!([^!\n:]+)(?::[^!\n]*)?!/g)) reads.push({ name: match[1] ?? match[2], at: match.index });
   const assigned = new Map();

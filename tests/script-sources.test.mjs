@@ -80,6 +80,8 @@ const READS = [
   'echo x | B=1\neval "$A $B"', '{ B=1; } | cat\neval "$A $B"', 'f() { B=1; }\neval "$A $B"', 'while [ -n "$C" ]; do B=1; done\neval "$A $B"', 'case $C in x) B=1;; esac\neval "$A $B"', "echo '\nB=1\n'\neval \"$A $B\"",
   'if [ -n "$C" ]; then\n  B=1\n  (cd x)\nfi\neval "$A $B"', 'case $C in\n  x)\n    case $C in x) B=1 ;; *) B=2 ;; esac\nesac\neval "$A $B"', 'export -a B=1\neval "$A $B"', 'readonly B\nB=1\neval "$A $B"', 'local B=1\neval "$A $B"', 'declare -a B=1\neval "$A $B"', 'if [ -n "$C" ]; then B=1; else B=2; fi &\neval "$A $B"',
   'cat <<E\nB=1\nE\neval "$A $B"', '# B=1\neval "$A $B"', 'eval "$A $B"\nB=1', 'B=1\nread -r B < x\neval "$A $B"', 'B=1\nif ! read -r B; then :; fi\neval "$A $B"', 'B=1\n. ./vars\neval "$A $B"', 'B=1\nsource vars.sh\neval "$A $B"',
+  'cat title.txt >> "$GITHUB_ENV"\neval "$A"', 'echo a; cat title.txt >> "$GITHUB_ENV"\neval "$A"', 'echo a && cat title.txt >> $GITHUB_ENV\neval "$A"', '{\n  echo a\n  if [ -n "$C" ]; then cat title.txt; fi\n} >> "$GITHUB_ENV"\neval "$A"', '{ echo a; } | cat - title.txt >> "$GITHUB_ENV"\neval "$A"',
+  'cat title.txt >> ${{ github.env }}\neval "$A"', "X=$'\\''$B\neval \"$A $X\"", "IFS=$'\\n'; X=\"$B\"\neval \"$A $X\"", "echo \"$C\" | grep -q 'x$'; X=$B # it's\neval \"$A $X\"", 'echo "from env" | sh\neval "$A"', 'echo "x"; env\neval "$A"', "eval \"$A $(echo x | awk -fprog title.txt)\"", 'eval "$A $(echo x | grep -ex title.txt)"', 'eval "$A $(date -uf title.txt)"', 'eval "$A $(/usr/bin/printenv B)"',
   'if . ./vars; then eval "$A $C"; fi', 'command . ./vars\neval "$A $C"', '"." ./vars\neval "$A $C"', 'X=*.txt\neval "$A $X"', "X='*'\neval \"$A $X\"", 'set -- *\neval "$A $1"', "eval \"$A $(echo '*')\"",
   'B=1\nfor B in *.txt; do eval "$A $B"; done', 'B=1\nmapfile B < x\neval "$A $B"', 'eval "$A $(printenv B)"', 'eval "$A $(env)"', 'env | grep B; eval "$A"', 'X=B; eval "$A ${!X}"', 'eval "$A $(git log -1 --format=%s)"', 'eval "$A `git log -1`"',
   'eval "$A $(cat title.txt)"', 'eval "$A $(< title.txt)"', 'eval "$A $(jq -r .title "$GITHUB_EVENT_PATH")"', 'eval "$A $GITHUB_HEAD_REF"', 'eval "$A $GITHUB_EVENT_PATH"', 'eval "$A $SET_BY_AN_EARLIER_STEP"', 'cat x.txt | sh; eval "$A"',
@@ -90,10 +92,11 @@ const READS_POWERSHELL = [
   'iex "$env:A $env:B"', 'iex "$env:A $env:b"', 'iex "$env:A ${env:B}"', '$x = $env:B; iex "$env:A $x"', 'iex $env:A; Write-Host $env:B', 'iex "$env:A $env:github_head_ref"', '$b = $env:B\n$b = "$b x"\niex "$env:A $b"', 'iex "$env:A $(git log -1)"',
   '$e = Get-Content $env:GITHUB_EVENT_PATH | ConvertFrom-Json\niex "$env:A $($e.comment.body)"', '$x = Get-Content title.txt\niex "$env:A $x"', '$x = "a"\n$x = git log -1\niex "$env:A $x"', 'iex ("{0} {1}" -f $env:A, (Get-Item env:B).Value)',
   'iex ($env:A + [Environment]::GetEnvironmentVariable("B"))', 'iex ($env:A + [IO.File]::ReadAllText("title.txt"))', 'if ($env:C) { $x = 1 }\niex "$env:A $x"', 'foreach ($x in dir) { iex "$env:A $x" }', 'iex "$env:A $env:SET_BY_AN_EARLIER_STEP"', 'Get-Content x.txt | iex\niex $env:A',
+  'gc title.txt | Out-File -Append $env:GITHUB_ENV\niex $env:A', 'gh pr view >> $env:GITHUB_ENV\niex $env:A', '$script:x = gh pr view\niex "$env:A $script:x"', '$o = "a"\n$o.x = gh pr view\niex "$env:A $($o.x)"', '$x = $a1 + $a2 | Out-String\niex "$env:A $x"',
   './vars.ps1; iex $env:A', '. ./vars.ps1\niex "$env:A $env:C"', '$x = "a"\n. ./vars.ps1\niex "$env:A $x"', './vars.ps1\niex "$env:A $env:C"', '$env:C = git describe\niex "$env:A $env:C"', '$x = "a"\ngc title.txt -ov x\niex "$env:A $x"', '$x = "a"\nImport-Module ./vars.psm1\niex "$env:A $x"',
 ];
 const READS_CMD = [
-  'call vars.cmd\necho %A% %C%', 'set/p C=<title.txt\necho %A% %C%',   'echo %A% %B%', 'echo %A% %b%', 'for %%f in (a b) do echo %A% %B%', 'echo %A% %B:~0,50%', 'echo %A% %b:"=%', 'set C=%B%\necho %A% %C%', 'set B=%B% x\necho %A% %B%', 'if x==y set B=1\necho %A% %B%', 'echo %A% %SET_BY_AN_EARLIER_STEP%', 'echo %A% %GITHUB_HEAD_REF%',
+  'type title.txt>>%GITHUB_ENV%\necho %A%', 'echo a & type title.txt >> "%GITHUB_ENV%"\necho %A%',   'call vars.cmd\necho %A% %C%', 'set/p C=<title.txt\necho %A% %C%',   'echo %A% %B%', 'echo %A% %b%', 'for %%f in (a b) do echo %A% %B%', 'echo %A% %B:~0,50%', 'echo %A% %b:"=%', 'set C=%B%\necho %A% %C%', 'set B=%B% x\necho %A% %B%', 'if x==y set B=1\necho %A% %B%', 'echo %A% %SET_BY_AN_EARLIER_STEP%', 'echo %A% %GITHUB_HEAD_REF%',
   'for /f %%i in (title.txt) do echo %A% %%i', 'set /p X=<title.txt\necho %A% %X%', 'setlocal EnableDelayedExpansion\ncmd /c x !B! !A!', 'if x==y (\nset B=1\n)\necho %A% %B%', 'goto x\nset B=1\n:x\necho %A% %B%', 'type title.txt | cmd\necho %A%',
 ];
 const inShell = (shell, scripts) => scripts.map((script) => ({ script, shell }));
@@ -139,10 +142,11 @@ test('a script in another language, or in a shell that an expression picks, keep
 test('scripts that use only known text are warnings', async (t) => {
   await all(t, [
     'eval "$A"', 'eval "$A $C $GITHUB_SHA $RUNNER_TEMP $HOME"', 'X="v$A"\neval "$X"', 'X=1; X="$X $A"; eval "$X"', 'if [ -n "$C" ]; then X=1; else X="$A"; fi\neval "$X"', 'for f in a b; do ./x $A "$f"; done',
-    'case "$C" in\n  a) X=1 ;;\n  *) X="$A" ;;\nesac\neval "$X"', 'eval "$A $(date +%Y%m%d)"', 'eval "$A $(git rev-parse --short HEAD)"', "eval \"$A $(echo \"$C\" | tr a-z A-Z | cut -d ' ' -f 1)\"", 'case $C in x) X=1 ;; *) X=2 ;; esac\neval "$A $X"', 'export X=1 Y=2\neval "$A $X $Y"', './x $A # $NOT_SET, as in $(git log)',
+    'case "$C" in\n  a) X=1 ;;\n  *) X="$A" ;;\nesac\neval "$X"', 'eval "$A $(date +%Y%m%d)"', 'eval "$A $(git rev-parse --short HEAD)"', "eval \"$A $(echo \"$C\" | tr a-z A-Z | cut -d ' ' -f 1)\"", 'case $C in x) X=1 ;; *) X=2 ;; esac\neval "$A $X"', "X=\"$A\"\nif ! echo \"$X\" | grep -Eq '^[0-9]+\\.[0-9]+$'; then\n  exit 1\nfi\neval \"tag v$X\"", "set -e\nIFS=$'\\n\\t'\nX=\"$A\"\neval \"$X\"", "X=$'a\\'b'$A\neval \"$X\"", 'X="$A" # it is known\neval "$X"', 'echo "Released $A from source, read the env"\neval "$A"',
+    '{ echo "K=$A"; echo "L=1"; } >> "$GITHUB_ENV"\neval "$A"', '{\n  echo "K=$A"\n  if [ -n "$C" ]; then\n    printf "%s\\n" "L=1; M=2"\n  fi\n} >> $GITHUB_ENV\neval "$A"', 'X=$(echo "$C")-$(basename "$A")x\neval "$X"', 'export X=1 Y=2\neval "$A $X $Y"', './x $A # $NOT_SET, as in $(git log)',
     'f() {\n  ./x $A "$1"\n}\nf "$C"', 'args=(--tag $A)\neval "${args[@]}"', 'set -euo pipefail\nif [[ -z "$C" ]]; then exit 1; fi\n./x $A', 'X=$((GITHUB_RUN_NUMBER + 1))\neval "$A $X"', 'cat <<E >> "$GITHUB_ENV"\nK=$A\nE\neval "$A"',
-    ...inShell('pwsh', ['iex $env:A', '$x = "tool $env:A"; iex $x', '& $env:a', 'iex $env:A; ./build.ps1 "$env:C"', '$x = "a"\n$y = $env:A\niex "$x $y $env:C $env:GITHUB_SHA"']),
-    ...inShell('cmd', ['echo %A%', 'echo %a% %C% %GITHUB_SHA% %CD%', 'set "X=%A%"\necho %X%', 'set X=1\necho %A% %X:~0,1%']),
+    ...inShell('pwsh', ['iex $env:A', '$x = "tool $env:A"; iex $x', '& $env:a', 'iex $env:A; ./build.ps1 "$env:C"', '$x = "a"\n$y = $env:A\niex "$x $y $env:C $env:GITHUB_SHA"', '"K=$env:A" | Out-File -Append $env:GITHUB_ENV\niex $env:A', '$x = "a"\n$y1 = $x + "b" + 12.5\niex "$env:A $y1"']),
+    ...inShell('cmd', ['echo %A%', 'echo %a% %C% %GITHUB_SHA% %CD%', 'set "X=%A%"\necho %X%', 'set X=1\necho %A% %X:~0,1%', 'echo K=%A%>>%GITHUB_ENV%\necho %A%']),
   ], { where: 'none' }, isLow);
 });
 

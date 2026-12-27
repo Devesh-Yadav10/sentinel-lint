@@ -164,8 +164,12 @@ const LARGE_INPUTS = {
   'many lists of words': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\nx: [${lines('[gh, workflow, run, a], ')}]\n`],
   'many copies written to GITHUB_ENV': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: |\n${lines('          X=a; echo "${{ inputs.a }}$X" >> $GITHUB_ENV\n')}`],
   ...Object.fromEntries([['braces', '${'], ['lists', 'a=('], ['lists in a line', '=(a'], ['blocks', '{ '], ['tests', '[[ '], ['quotes', '\n"'], ['commands', '$(echo '], ['loops', 'do ']].map(([name, part]) => [
-    `an input beside ${name} that never close`, [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: |\n          echo \${{ inputs.a }}\n          ${lines(part.replace('\n', '\n          '), HALF / part.length)}\n`],
+    `an input beside ${name} that never close`, [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: |\n          echo \${{ inputs.a }}\n          ${lines(part.split('\n').join('\n          '), HALF / part.length)}\n`],
   ])),
+  ...Object.fromEntries([['numbered names', '$part100 + '], ['names of digits', '$00$'], ['strings', '"`" + "'], ['braces', '${a']].map(([name, part]) => [
+    `a PowerShell value with ${name}`, [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - shell: pwsh\n        run: |\n          echo \${{ inputs.a }}\n          $total = ${lines(part)} | Out-String\n`],
+  ])),
+  'an input beside a heredoc with a long name': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: |\n          echo \${{ inputs.a }}\n          cat <<${lines('a.', HALF / 2)}\n${lines('          a.a\n', HALF / 2)}`],
   'many env for one script': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - env: {${numbered((i) => `T${i}: "${'${{ inputs.a }}'}", U${i}: "${'${{ steps.a.outputs.b }}'}", `, HALF / 80)}}\n        run: |\n          ${lines('A="$T1 $U1"; eval $A;', HALF / 9)}\n`],
   'one env for many jobs': [W, `${MANY_NAMES}${JOBS}${numbered((i) => `  j${i}: {env: *x, steps: [{run: a}]}\n`, HALF / 45)}`, true],
   'one env repeated in a step': [W, `${MANY_NAMES}${HEAD}      - run: a\n${lines('        env: *x\n')}`, true],

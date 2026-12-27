@@ -208,7 +208,7 @@ The log is SARIF 2.1.0 and lists every rule under `tool.driver.rules`.
 | `warning` | `warning` |
 | `info` | `note` |
 
-Four rules report [inputs that only the project sets](rules.md#who-can-write-an-input)
+Three rules report [inputs that only the project sets](rules.md#who-can-write-an-input)
 as a `warning`. The level of such a result is `warning`. The severity label in
 the Security tab of GitHub belongs to the rule, so it still says critical or high
 there.
