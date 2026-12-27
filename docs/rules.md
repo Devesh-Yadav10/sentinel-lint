@@ -211,6 +211,9 @@ the next redirection.
 A file is the same one under another spelling of its path, such as `./file`, and
 a `cd` is followed. Running it by its path, as in `./file`, counts like
 `bash file`. A name without a slash is looked up on PATH and is not followed. A
+variable in the path, as in `"$file"` or `"$dir/file"`, is replaced by its value
+when the script surely gives it one fixed text before. Without a known value,
+`"$file"` is only the same file as another `"$file"`. A
 write inside `$(...)`, `<(...)` or `bash -c '...'` counts for the commands behind
 it, but emptying the file there does not end the finding. Fixed text in the file,
 also from a here-document with a quoted delimiter, is judged where the file is
