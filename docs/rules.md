@@ -169,7 +169,9 @@ next redirection.
 
 The finding ends when the file is surely emptied before it runs, as in
 `: > file`, or gets only fixed text. It stays when the redirection might be
-skipped, when it appends, and when noclobber can block `>`. It comes back when a
+skipped, when it appends, when noclobber can block `>` (also from `shell: bash -C {0}`
+or SHELLOPTS in env), after a `umask` that takes away the write permission, and
+when an earlier command can still write in the background. It comes back when a
 later command is not known to leave files alone, such as `cp`, `git checkout` or
 a program of your own, because that can put the old text back. The rule also
 recognizes standard input as script input for psql with a file option naming

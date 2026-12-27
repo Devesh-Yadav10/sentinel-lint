@@ -4185,6 +4185,43 @@ function outputsMayBeOpen(command, persistentOutputs) {
   return false;
 }
 
+/** True when a set command surely turns noclobber off and changes nothing before it does. */
+function clearsNoclobber(command, words, frames, context) {
+  const { classification } = command;
+  if (command.executionCertain !== true || command.inLoop || command.inFunctionBody || command.ownShell || command.operatorsBehind.includes('&') ||
+      frames.some((frame) => frame.ownShell === true) || classification.identityCertain !== true || context.functionNames.has('set')) return false;
+  const [name, ...options] = words.map(staticWordText);
+  return name === 'set' && ((options.length === 1 && options[0] === '+C') ||
+    (options.length === 2 && options[0] === '+o' && options[1] === 'noclobber'));
+}
+
+// A single `&` that is no part of `&&`, `|&` or a redirection.
+const BACKGROUND_RE = /(?<![&<>|])&(?![&>])|\bcoproc\b/;
+
+/**
+ * True when the text of a command can start something in the background. It is
+ * read as text, because a substitution, `bash -c '...'` or a here-document
+ * can hold the `&`. Then a write from there can come at any later time.
+ */
+function mayRunInBackground(command, words, plainOutput, context) {
+  if (command.length === 0) return false;
+  // `echo 'build & test'` only prints it.
+  if (plainOutput && command.every((item) => item.type === 'word') && printsFixedText(command, words, context)) return false;
+  const { start } = command[0].word ?? command[0].token;
+  const { end } = command[command.length - 1].word ?? command[command.length - 1].token;
+  if (BACKGROUND_RE.test(context.script.slice(start, end))) return true;
+  return command.some((item) => {
+    const heredoc = item.type === 'redirection-operator' ? context.heredocsByOperator.get(item.token.start) : undefined;
+    return heredoc !== undefined && BACKGROUND_RE.test(context.script.slice(heredoc.bodyStart, heredoc.contentEnd));
+  });
+}
+
+/** A umask that can take the write permission from the owner of a new file. */
+function mayHideWrites(words, commandIndex) {
+  const operands = words.slice(commandIndex + 1).map(staticWordText);
+  return !operands.every((text) => text !== null && (/^-[pS]+$/.test(text) || (/^[0-7]{1,4}$/.test(text) && (Number.parseInt(text, 8) & 0o200) === 0)));
+}
+
 /** A set command that may turn on noclobber. */
 function maySetNoclobber(words, commandIndex) {
   for (let index = commandIndex + 1; index < words.length; index += 1) {
@@ -4634,7 +4671,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
   // The files that a bare exec opened for the output of later commands, by descriptor.
   const persistentOutputs = new Map();
   // These can change on a path the analysis cannot prove was taken.
-  let noclobber = false;
+  let noclobber = outerContext.noclobber === true;
   let directoryMayChange = false;
   // What such a script writes later, or at the same time, is not followed in order.
   let fileStateUncertain = commands.some((command) => command.startsProcessSubstitution);
@@ -4809,15 +4846,20 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const bareExec = bareExecCommand(words, classification);
     for (const { commandName, baseName, effectiveIndex } of candidates) {
       if (commandName === 'set' && maySetNoclobber(words, effectiveIndex)) noclobber = true;
+      else if (commandName === 'set' && noclobber && clearsNoclobber(command, words, frames, context)) noclobber = false;
       if (commandName === 'shopt' && words.slice(effectiveIndex + 1).some((word) => !isFixedWord(word) || staticWordText(word) === 'noclobber')) noclobber = true;
       if (commandName === 'cd' || commandName === 'pushd' || commandName === 'popd') directoryMayChange = true;
       // A later open can fail after a permission change. Shell code can
       // also change the directory, options or meaning of a later command.
       if (commandName === null || functions.has(commandName) ||
           /^(?:eval|source|\.|trap|alias|enable)$/.test(commandName) ||
-          /^(?:chmod|chown|chgrp|chattr|setfacl)$/.test(baseName)) fileStateUncertain = true;
+          /^(?:chmod|chown|chgrp|chattr|setfacl)$/.test(baseName) ||
+          (baseName === 'umask' && mayHideWrites(words, effectiveIndex)) ||
+          (baseName === 'install' || (/^(?:cp|dd|mv|tee)$/.test(baseName) || POSIX_SHELLS.has(baseName)) &&
+            words.slice(0, effectiveIndex).some((word) => staticWordText(word) === 'sudo'))) fileStateUncertain = true;
     }
-    if (command.operatorsBehind.includes('&')) fileStateUncertain = true;
+    if (!fileStateUncertain && context.depth === 0 && (command.operatorsBehind.includes('&') ||
+        mayRunInBackground(command, words, command.frame === null && command.pipesToNext !== true && persistentOutputs.size === 0, context))) fileStateUncertain = true;
     const canTruncate = !fileStateUncertain && context.depth === 0 && canClearTaint &&
       !command.ownShell && command.closedSubshell === null && frames.every((frame) => frame.ownShell !== true);
     const truncatedFile = canTruncate ? truncatingRedirection(command, noclobber, directoryMayChange) : null;
@@ -5315,6 +5357,7 @@ function analyzeShellText(text, initialState, events, options) {
     scannedHeredocs: new Set(),
     fdInputs: options.fdInputs,
     unproven: options.unproven,
+    noclobber: options.noclobber,
     streamIsData: options.streamIsData !== false,
     script: text,
     bashArrays: options.bashArrays,
@@ -5330,10 +5373,10 @@ function analyzeShellText(text, initialState, events, options) {
  *
  * @param {string} script Shell source, already decoded out of workflow YAML.
  * @param {Array<object>} initialTaint Entries with name and sourceEnv.
- * @param {{shell?: string}} [options] Shell that runs the script, bash by default.
+ * @param {{shell?: string, noclobber?: boolean}} [options] Shell that runs the script, bash by default, and whether it starts with noclobber.
  * @returns {{events: object[], tokens: object[], heredocs: object[], diagnostics: object[]}}
  */
-export function analyzeShellTaint(script, initialTaint, { shell = 'bash' } = {}) {
+export function analyzeShellTaint(script, initialTaint, { shell = 'bash', noclobber = false } = {}) {
   const text = String(script);
   const state = new TaintState();
   for (const entry of initialTaint) {
@@ -5347,7 +5390,7 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash' } = {})
   const events = [];
   const diagnostics = [];
   const unproven = [];
-  const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, unproven, bashArrays: shell === 'bash', doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
+  const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, unproven, noclobber, bashArrays: shell === 'bash', doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
   // A here-string that is not certain to be data is reported, unless a use of the same text is.
   for (const { part, provenance } of unproven) {
     if (!events.some((event) => event.sourceEnv === provenance.sourceEnv)) addEvent(events, part, provenance, 'redirection-target', '<<<');

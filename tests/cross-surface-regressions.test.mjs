@@ -3432,6 +3432,21 @@ test('a possible truncation or a new tainted write keeps the file finding', () =
     'cat <(echo "$TAINTED" > fixture.sh)\n: > fixture.sh',
     'echo fixed > >(echo "$TAINTED" > fixture.sh)\n: > fixture.sh',
     'chmod a-w fixture.sh\n: > fixture.sh',
+    'x=$( (sleep 1; echo "$TAINTED" > fixture.sh) >/dev/null 2>&1 & )\n: > fixture.sh\nsleep 2',
+    'bash -c \'(sleep 1; echo "$TAINTED" > fixture.sh) &\'\n: > fixture.sh\nsleep 2',
+    'bash <<\'EOF\'\n(sleep 1; echo "$TAINTED" > fixture.sh) &\nEOF\n: > fixture.sh\nsleep 2',
+    'writer=\'(sleep 1; echo "$TAINTED" > fixture.sh) &\'\nbash -c "$writer"\n: > fixture.sh\nsleep 2',
+    "echo '(sleep 1; cp saved.sh fixture.sh) &' | bash\n: > fixture.sh\nsleep 2",
+    "{ echo '(sleep 1; cp saved.sh fixture.sh) &'; } | bash\n: > fixture.sh\nsleep 2",
+    'coproc { sleep 1; echo "$TAINTED" > fixture.sh; }\n: > fixture.sh\nsleep 2',
+    'coproc WRITER { sleep 1; echo "$TAINTED" > fixture.sh; }\n: > fixture.sh\nsleep 2',
+    'install -m 400 saved.sh fixture.sh\n: > fixture.sh || true',
+    'echo "$TAINTED" | sudo tee fixture.sh\n: > fixture.sh || true',
+    'set +C\nset -C\n: > fixture.sh',
+    'set -C\n(set +C)\n: > fixture.sh',
+    'set -C\ntest -n "$FLAG" && set +C\n: > fixture.sh',
+    'set -C\nset +C -C\n: > fixture.sh',
+    'set -C\nallow() { set +C; }\n: > fixture.sh',
     ': > "$DIR"/fixture.sh',
     ': > {fixture,other}.sh',
     ': > *.sh',
@@ -3469,6 +3484,26 @@ test('a possible truncation or a new tainted write keeps the file finding', () =
     const script = 'echo "$TAINTED" > fixture.sh\n' + overwrite + '\nbash fixture.sh';
     assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), overwrite);
   }
+});
+
+test('a umask before the first write can make the truncation fail', () => {
+  const run = (mask) => events(mask + '\necho "$TAINTED" > fixture.sh\n: > fixture.sh || true\nbash fixture.sh');
+  for (const mask of ['umask 0277', 'umask 277', 'umask u=r', 'umask "$MASK"', 'command umask 0777', 'umask u-w']) assert.ok(run(mask).length > 0, mask);
+  for (const mask of ['umask 022', 'umask 0077', 'umask', 'umask -S']) assert.deepEqual(run(mask), [], mask);
+});
+
+test('text without a background command still lets a truncation end the finding', () => {
+  for (const before of [
+    "echo 'build & test'",
+    'make && make install',
+    'make > build.log 2>&1',
+    'make &> build.log',
+    'make | cat',
+    'value=$(make 2>&1 && echo done)',
+    '# build & test',
+    'set -C\nset +C',
+    'set -o noclobber\nset +o noclobber',
+  ]) assert.deepEqual(events('echo "$TAINTED" > fixture.sh\n' + before + '\n: > fixture.sh\nbash fixture.sh'), [], before);
 });
 
 test('an uncertain argument overwrite keeps previously tracked file contents', () => {

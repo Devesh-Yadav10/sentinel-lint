@@ -18,7 +18,7 @@ import { buildIgnoreMap } from './ignore.mjs';
 import { analyzeShellTaint } from './rules/expression-taint.mjs';
 import { describeExpression, findExpressions, isUntrustedPath } from './rules/expressions.mjs';
 import { BUILTIN_RULES } from './rules/index.mjs';
-import { readWorkflow } from './rules/workflow-steps.mjs';
+import { readWorkflow, startsWithNoclobber } from './rules/workflow-steps.mjs';
 import { lowerText, mapEntries, scalarNode, scalarOffset, visitEntries } from './rules/yaml-reader.mjs';
 import { compareText, singleLine } from './text.mjs';
 import { writeTarget } from './write-target.mjs';
@@ -234,7 +234,7 @@ function existingName(step, expression, script) {
 function countUnsafeUses(script, step, names, shell) {
   const tainted = new Set(names);
   for (const { name } of step.env) if (step.scope.get(name.toLowerCase())?.untrusted) tainted.add(name);
-  const analysis = analyzeShellTaint(script, [...tainted].map((name) => ({ name, sourceEnv: name })), { shell });
+  const analysis = analyzeShellTaint(script, [...tainted].map((name) => ({ name, sourceEnv: name })), { shell, noclobber: startsWithNoclobber(step) });
   const counts = new Map();
   for (const event of analysis.events) counts.set(event.sourceEnv, (counts.get(event.sourceEnv) ?? 0) + 1);
   return { counts, complete: analysis.diagnostics.length === 0 };
