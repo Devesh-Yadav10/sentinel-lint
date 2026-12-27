@@ -204,6 +204,10 @@ test('supply-chain/git-url-dependency accepts a full commit and a package of the
     `git+https://git.example.com/a/b.git#${commit.replace('a', 'A')}`,
     `https://github.com/a/b.git#commit=${commit}`,
     `github:../b#${commit}`,
+    // Only the three hosts are git for npm in this form, any other is a folder.
+    `git@host:../../../../outside#${commit}`,
+    `git@example.com:a/b.git#${commit}`,
+    `git@github.com:../b#${commit}`,
     `https://github.com/../b#${commit}`,
     'a/b',
     // Without encryption somebody on the way can answer, and "#" behind an archive is no commit.

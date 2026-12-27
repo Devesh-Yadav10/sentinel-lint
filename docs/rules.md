@@ -1632,18 +1632,6 @@ its key. All of this has to be true:
 - the file has no `-----END` marker and no run of 40 or more such characters,
   before or after the header
 
-A block with its `-----END` marker is skipped when it is cut off with `...`, as
-in `\n...\n` or `\nMIIE...\n`. All of this has to be true:
-
-- only key characters, blanks, line breaks and `...` stand between the markers.
-  Without the blanks and line breaks they are less than 40 characters, because the
-  shortest private key has 64
-- the file has no run of 40 or more base64 characters with a digit or a plus sign
-- the file has no call or command that can fill the block, such as `replace(`,
-  `format(`, `split(`, `template(` or `sed`
-
-Every other short block is reported, also an empty one and one with a word in it.
-
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
 
@@ -2083,8 +2071,8 @@ instead of a registry semver version.
 Two forms are accepted, because a tag or branch that moves cannot change them:
 
 - a git address that ends in a full 40 character commit: `owner/repo#<commit>`,
-  also with `github:`, `gitlab:` or `bitbucket:` before it or as an `https://`
-  address of one of the three, `git+https://`, `git+ssh://`, `ssh://` and `git@`.
+  also with `github:`, `gitlab:` or `bitbucket:` before it or as an `https://` or
+  `git@` address of one of the three, `git+https://`, `git+ssh://` and `ssh://`.
   A tag, a branch, a `semver:` range and a short commit are reported, also a commit
   in capital letters or behind `commit=`, which npm reads as the name of a branch,
   and so is every address without encryption

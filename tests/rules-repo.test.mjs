@@ -1772,6 +1772,7 @@ test('repo/dangerous-html-sink skips a comparison of dangerouslySetInnerHTML, an
     "const has = typeof props.dangerouslySetInnerHTML === 'object' && props.dangerouslySetInnerHTML.__html != null;",
     "const has = ('object' === typeof props.dangerouslySetInnerHTML && null !== props.dangerouslySetInnerHTML && null != props.dangerouslySetInnerHTML.__html);",
     'const f = (p) => p.dangerouslySetInnerHTML == null && done();',
+    'const n = null==p?.dangerouslySetInnerHTML?.__html?1:2;',
   ]), []);
   const kept = [
     'const a = <div dangerouslySetInnerHTML={{ __html: html }} />;',
@@ -1805,6 +1806,21 @@ test('repo/dangerous-html-sink skips a comparison of dangerouslySetInnerHTML, an
     'if (null != props.dangerouslySetInnerHTML.set(html)) warn();',
     'if (null != props.dangerouslySetInnerHTML?.set(html)) warn();',
     'if (last >= props.dangerouslySetInnerHTML) warn();',
+    'const h = x===a?p.dangerouslySetInnerHTML:null;',
+    'return null!=p?p.dangerouslySetInnerHTML:null;',
+    'const h = x===a?p?.dangerouslySetInnerHTML:null;',
+    "document.body.insertAdjacentHTML('beforeend', t===1?p.dangerouslySetInnerHTML.__html:'');",
+    "res.send(t!==void_?p.dangerouslySetInnerHTML.__html:'');",
+    'render(a==b??p.dangerouslySetInnerHTML);',
+    'chain.if(p.dangerouslySetInnerHTML);',
+    '$if(p.dangerouslySetInnerHTML);',
   ];
   assert.deepEqual(await reported(kept), kept);
+});
+
+test('repo/dangerous-html-sink stays linear on a text with many uses of dangerouslySetInnerHTML', async (t) => {
+  const units = ['?.dangerouslySetInnerHTML', 'a?p.dangerouslySetInnerHTML:', `== ${' '.repeat(80)}p.dangerouslySetInnerHTML`, `if(${'!'.repeat(80)}p.dangerouslySetInnerHTML `];
+  const start = performance.now();
+  await scanTree(t, Object.fromEntries(units.map((unit, index) => [`${index}.js`, unit.repeat(500_000 / unit.length)])));
+  assert.ok(performance.now() - start < 5000);
 });

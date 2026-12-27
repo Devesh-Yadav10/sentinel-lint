@@ -411,7 +411,7 @@ const COMPARED_BEHIND_RE = new RegExp(HTML_PART + String.raw`[!=]==?(?!=)`);
 const VALUE_ENDS_RE = new RegExp(HTML_PART + String.raw`(?:[);,:}\]]|&&(?!=)|\|\|(?!=)|\?(?![.?]))`);
 const CONDITION_ENDS_RE = new RegExp(HTML_PART + String.raw`\)`);
 const COMPARED_BEFORE_RE = /[!=]==?\s*(?:typeof\s+)?$/;
-const CONDITION_STARTS_RE = /\bif\s*\(\s*!*$/;
+const CONDITION_STARTS_RE = /(?<![.$\w])if\s*\(\s*!*$/;
 const LOOK_AROUND = 100;
 
 /**
@@ -424,7 +424,8 @@ function onlyLooksAtHtml(code, start, end) {
   const behind = code.slice(end, end + LOOK_AROUND);
   if (COMPARED_BEHIND_RE.test(behind)) return true;
   let at = start - 1;
-  while (at > 0 && start - at < LOOK_AROUND && /[\w$.?]/.test(code[at - 1])) at -= 1;
+  // A "?" belongs to the name only in "a?.b", not in "x?a.b:c".
+  while (at > 0 && start - at < LOOK_AROUND && (/[\w$.]/.test(code[at - 1]) || (code[at - 1] === '?' && code[at] === '.'))) at -= 1;
   const before = code.slice(Math.max(0, at - LOOK_AROUND), at);
   return (COMPARED_BEFORE_RE.test(before) && VALUE_ENDS_RE.test(behind)) || (CONDITION_STARTS_RE.test(before) && CONDITION_ENDS_RE.test(behind));
 }

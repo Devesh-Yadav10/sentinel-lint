@@ -374,13 +374,13 @@ function isKeyStream(length, keyLike) {
 }
 
 /**
- * Whether a text has a run as long as a key body, whether it has that or an END
- * marker, and the start offset of its last key-like text, or -1. A stream is the
- * key runs joined across join gaps, and counts when it is at least 16 characters
- * long and holds a digit or a plus sign.
+ * Whether a text has an END marker or a run as long as a key body, and the
+ * start offset of its last key-like text, or -1. A stream is the key runs
+ * joined across join gaps, and counts when it is at least 16 characters long
+ * and holds a digit or a plus sign.
  */
 function keyTailOf(text) {
-  let hasKeyRun = false;
+  let hasKeyPart = text.includes('-----END');
   let lastKey = -1;
   let start = -1;
   let end = -1;
@@ -399,34 +399,11 @@ function keyTailOf(text) {
     length += run.length;
     const runIsKeyLike = /[0-9]/.test(run) || (run.length > 1 && run.includes('+'));
     keyLike ||= runIsKeyLike;
-    hasKeyRun ||= runIsKeyLike && run.length >= KEY_BODY_LENGTH;
+    hasKeyPart ||= runIsKeyLike && run.length >= KEY_BODY_LENGTH;
     end = runStart + run.length;
   }
   if (start !== -1 && isKeyStream(length, keyLike)) lastKey = start;
-  return { hasKeyRun, hasKeyPart: hasKeyRun || text.includes('-----END'), lastKey };
-}
-
-// The END marker of a cut-off key block is close to its header.
-const CUT_OFF_LENGTH = 200;
-// Only key characters, line breaks and "...". A "=" or ":" can start a second
-// constant, "\(" is a value in Swift, and quotes, "$", "%" and brackets can put
-// text from elsewhere into the block.
-const CUT_OFF_RE = /^(?:\\+[nrt]|[A-Za-z0-9+/.\s])*$/;
-// Calls and commands that can put a key in the place of the "...".
-const FILLS_TEXT_RE = /\b(?:\w*replace\w*|g?sub|strtr|s?printf|format|split|template|render|substitute|interpolate)!?\(|\bsed\b|\benvsubst\b|=~|\$\{\w+\//i;
-
-/**
- * True for a key header with its END marker and "..." between them, as in
- * "\n...\n" or "\nMIIE...\n", with less text than any key has. Such a block is a
- * sample, unless the same file can fill it: it has a run as long as a key body
- * or replaces or formats text.
- */
-function isCutOffKeyBlock(text, end, canBeFilled) {
-  const near = text.slice(end, end + CUT_OFF_LENGTH);
-  const stop = near.indexOf('-----END ');
-  if (stop === -1) return false;
-  const body = near.slice(0, stop);
-  return body.includes('...') && CUT_OFF_RE.test(body) && body.replace(/\\+[nrt]|\s/g, '').length < KEY_BODY_LENGTH && !canBeFilled();
+  return { hasKeyPart, lastKey };
 }
 
 /**
@@ -443,23 +420,18 @@ function isBareKeyHeader(text, end, tail) {
 
 /**
  * Find all vendor token matches with positions, dropping overlaps. A private
- * key header that no key can follow is not a match; see isBareKeyHeader and
- * isCutOffKeyBlock.
+ * key header that no key can follow is not a match; see isBareKeyHeader.
  * @returns {{kind: string, line: number, column: number, index: number}[]}
  */
 export function findTokenMatches(text) {
   const matches = [];
   let tail = null;
-  let canBeFilled = null;
-  const readTail = () => (tail ??= keyTailOf(text));
-  const readFills = () => (canBeFilled ??= readTail().hasKeyRun || FILLS_TEXT_RE.test(text));
   for (const { kind, regex } of TOKEN_PATTERNS) {
     regex.lastIndex = 0;
     let match = regex.exec(text);
     while (match !== null) {
       const end = match.index + match[0].length;
-      const isHarmless = kind === PRIVATE_KEY_KIND && (isCutOffKeyBlock(text, end, readFills) || isBareKeyHeader(text, end, readTail()));
-      if (!isHarmless) {
+      if (kind !== PRIVATE_KEY_KIND || !isBareKeyHeader(text, end, (tail ??= keyTailOf(text)))) {
         matches.push({ kind, index: match.index, value: match[0] });
       }
       if (match[0].length === 0) regex.lastIndex += 1;

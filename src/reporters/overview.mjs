@@ -225,7 +225,7 @@ function drawLines(places, rules, { size: [maxPlaces, maxRules, maxActions, with
   const severityCell = (severity) => [severity.toUpperCase().padEnd(8), severity];
 
   out.push(style.title('Findings by rule:'));
-  const digits = Math.max(...rules.map((rule) => String(rule.count).length));
+  const digits = rules.reduce((most, rule) => Math.max(most, String(rule.count).length), 0);
   const indent = ' '.repeat(2 + 8 + 2 + digits + 2);
   for (const rule of rules.slice(0, maxRules)) {
     const [cell, severity] = severityCell(rule.severity);

@@ -139,12 +139,11 @@ function classifyUnpinnedSource(spec) {
 }
 
 // The addresses that npm surely gives to git. Behind any other https address is an
-// archive, whose "#..." is no commit. The name of an owner has no dot, so "../lib"
-// is none.
+// archive, whose "#..." is no commit, and "git@" with any other host is a folder. The
+// name of an owner has no dot, so "../lib" is none.
 const GIT_ADDRESSES = [
   /^(?:git\+https|git\+ssh|ssh):\/\/[\w@.:-]+\/[^\s\\]+$/i,
-  /^git@[\w.-]+:[^\s\\]+$/i,
-  /^https:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/[\w-]+\/[\w.-]+$/i,
+  /^(?:git@(?:github\.com|gitlab\.com|bitbucket\.org):|https:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/)[\w-]+\/[\w.-]+$/i,
   /^(?:(?:github|gitlab|bitbucket):)?[\w-]+\/[\w.-]+$/i,
 ];
 

@@ -25,9 +25,9 @@ function groupBy(items, keyOf) {
   return [...groups.values()];
 }
 
-/** True for the same name, for "NAME" next to "$NAME", and for the ref of "owner/repo@v1". */
-function saysAlready(shown, name) {
-  return shown === name || shown === `$${name}` || name === `$${shown}` || shown.endsWith(`@${name}`);
+/** The names that a shown one says too: itself, "NAME" and "$NAME" for each other, and the ref of "owner/repo@v1". */
+function saidBy(name) {
+  return [name, `$${name}`, name.replace(/^\$/, ''), name.slice(name.indexOf('@') + 1), name.slice(name.lastIndexOf('@') + 1)];
 }
 
 /**
@@ -39,8 +39,11 @@ function namesIn(findings, all = false) {
   const differs = quoted[0].map((name, index) => all || quoted.some((names) => names[index] !== name));
   return quoted.map((names) => {
     const shown = [];
+    const said = new Set();
     names.forEach((name, index) => {
-      if (differs[index] && !shown.some((other) => saysAlready(other.slice(1, -1), name.slice(1, -1)))) shown.push(name);
+      if (!differs[index] || said.has(name.slice(1, -1))) return;
+      shown.push(name);
+      for (const other of saidBy(name.slice(1, -1))) said.add(other);
     });
     return shown.join(' ');
   });
