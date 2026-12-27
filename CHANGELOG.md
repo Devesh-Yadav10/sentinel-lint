@@ -17,7 +17,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - A scan reads up to 100,000 files, no longer 20,000. A repository with a number between the two was an incomplete scan and is a complete one now, so it can have findings in files that were not read before. A `maxFiles` in the configuration works as before.
 - A scan stops at 1 GB of text and is incomplete then, with `text-limit` as the reason. Before, such a scan could end without a report because the memory was full. A `maxFiles` above 100,000 raises this limit too.
 - A scan needs less memory, because the lines of a file are only split when a rule asks for them.
-- A scan no longer slows down when several files have the same content and many findings.
+- A scan no longer slows down when several files have the same content and many findings, or when `uses:` in a workflow has a very long path.
 
 ### Fixed
 
