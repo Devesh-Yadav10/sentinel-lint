@@ -24,6 +24,7 @@ const OUTSIDE_EVENTS = ['pull_request_target', 'issue_comment', 'issues', 'discu
 const BY_HAND_NOTE = 'Only someone with write access, who can run this workflow by hand, sets this input.';
 const CALLED_NOTE = 'No outside contributor can write what the calls in this repository pass to this input.';
 const MIXED_NOTE = 'Not known who writes this text: a part of it is a value that is not followed, such as a step output or a variable from GITHUB_ENV.';
+const UNSEARCHED_NOTE = 'Not known who writes this input: a script in a folder that is not scanned can start this workflow, and not all of those files could be searched.';
 const UNREAD_NOTE = 'Not known who writes this input: not every workflow of this repository was read.';
 
 /**
@@ -63,7 +64,7 @@ function localTargets(uses, known) {
  * empty when the callers of the file are not in this repository. `unread` is a
  * note when a caller was not read, so that nothing is known about any input.
  */
-function indexInputs(files) {
+function indexInputs(files, unscanned) {
   const known = new Map();
   let unread = null;
   // The rules report the limits of these files where they read them.
@@ -168,10 +169,12 @@ function indexInputs(files) {
   }
 
   const startable = new Map([...known].filter(([file, model]) => WORKFLOW_RE.test(file) && model.control.triggerNames.has('workflow_dispatch')));
-  for (const [file, { named, ...place }] of findWorkflowStarts(files, startable, known)) {
+  for (const [file, { named, ...place }] of findWorkflowStarts(files, startable, known, unscanned.files)) {
     const what = named ? 'this workflow' : 'a workflow whose name is not fixed';
-    feedAll(file, { note: `Not known who writes this input: ${plainPath(place.file)}:${place.line} can start ${what} with inputs.`, place, message: 'a workflow is started with inputs here' });
+    feedAll(file, { note: `Not known who writes this input: ${plainPath(place.file)}:${place.line} can start ${what} with inputs.`, ...(files.some((scanned) => scanned.path === place.file) ? { place, message: 'a workflow is started with inputs here' } : {}) });
   }
+
+  if (!unscanned.complete) for (const file of startable.keys()) feedAll(file, { note: UNSEARCHED_NOTE });
 
   // An action outside .github is made for other repositories, and so is
   // anything that nothing here calls.
@@ -185,8 +188,8 @@ function indexInputs(files) {
 const EVERY_INPUT = '$every';
 const indexes = new WeakMap();
 
-function indexFor(files) {
-  if (!indexes.has(files)) indexes.set(files, indexInputs(files));
+function indexFor({ files, unscanned = { files: [], complete: false } }) {
+  if (!indexes.has(files)) indexes.set(files, indexInputs(files, unscanned));
   return indexes.get(files);
 }
 
@@ -218,7 +221,7 @@ export function judgeSource(ctx, source) {
   // The event of a file that others call is the event of the first caller.
   if (isCallable && source.inputs.includes(EVENT_INPUT)) return {};
 
-  const { unread, fed } = indexFor(ctx.files);
+  const { unread, fed } = indexFor(ctx);
   const reached = fed.get(ctx.path);
   const found = reached === undefined ? [] : [EVERY_INPUT, ...source.inputs].filter((name) => reached.has(name)).map((name) => reached.get(name));
   const evidence = found.find((entry) => entry.note?.startsWith('Outside')) ?? found.find((entry) => entry.note !== undefined) ?? found[0] ?? unread;

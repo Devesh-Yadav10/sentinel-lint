@@ -13,6 +13,7 @@ import { withLimits } from './limits.mjs';
 import { loadBuiltinRules } from './rules/index.mjs';
 import { endWorkflowScan, startWorkflowScan } from './rules/workflow-steps.mjs';
 import { compareText as compareStrings, singleLine } from './text.mjs';
+import { findUnscannedStarts } from './unscanned-starts.mjs';
 import { walkRepository } from './walk.mjs';
 
 const MAX_DIAGNOSTICS = 100;
@@ -454,6 +455,10 @@ export async function scan(options = {}) {
     }
   }
 
+  // Only an input of a workflow that is started by hand can come from such a script.
+  const isStartable = walked.workflowsRead && walked.files.some((file) => /^\.github\/workflows\//i.test(file.path) && file.text.includes('workflow_dispatch'));
+  const unscanned = isStartable ? await findUnscannedStarts(walked.unscanned, { pinned: options.pinned === true }) : undefined;
+
   startWorkflowScan();
   for (const rule of enabledRules) {
     if (rule.scope === 'repo') {
@@ -468,6 +473,7 @@ export async function scan(options = {}) {
         config,
         files: walked.files,
         workflowsRead: walked.workflowsRead,
+        unscanned,
         paths: repositoryPaths,
         read: readRepositoryFile,
         report: () => {},
@@ -506,6 +512,7 @@ export async function scan(options = {}) {
         config,
         files: walked.files,
         workflowsRead: walked.workflowsRead,
+        unscanned,
         paths: repositoryPaths,
         read: readRepositoryFile,
         report: () => {},
