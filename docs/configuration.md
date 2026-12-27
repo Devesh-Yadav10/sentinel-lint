@@ -183,6 +183,88 @@ Each file is replaced in one step, so an interrupted run leaves the old or the n
 text, and at worst a file that ends in `.tmp` next to it. A file with more hard
 links is separated from them.
 
+## Pinning actions
+
+```bash
+sentinel-lint pin .            # print a diff
+sentinel-lint pin . --write    # change the files
+```
+
+`pin` repairs findings of `actions/unpinned-action`. It replaces the tag with the
+commit that the tag leads to now, and puts the version in a comment:
+
+```yaml
+# before
+- uses: some-org/some-action@v4
+
+# after
+- uses: some-org/some-action@0123456789abcdef0123456789abcdef01234567 # v4.2.2
+```
+
+A pin freezes the code that runs. It does not say that this code is good, so read
+the diff, and let Dependabot or Renovate bring updates.
+
+It works on what the rule reports: `trustedActions`, `exclude`, ignore comments and a
+rule that is `off` count here too, and `actions/*` and `github/*` stay as they are.
+Plugins are never loaded.
+
+### What is sent
+
+`pin` is the only command that uses the network. For each action it sends the
+owner, the repository and the ref to `https://api.github.com`, once per repository
+and ref. Names of private repositories in your workflows are sent there too.
+
+- `GITHUB_TOKEN`, or else `GH_TOKEN`, is used when it is set. It raises the limit of 60
+  requests an hour and gives access to private repositories. It only goes to that
+  host, also when an answer redirects, and is never printed. It needs no write access.
+- `GITHUB_API_URL` names a GitHub Enterprise server, as in
+  `https://github.example.com/api/v3`. It must start with `https://`. Actions that are
+  only on github.com are not found there.
+
+### Which commit
+
+- A tag wins over a branch with the same name, as it does when GitHub runs the
+  workflow. An annotated tag is followed to its commit.
+- For a tag that moves, such as `v4`, the comment names the most exact version tag on the
+  same commit, such as `v4.2.2`. When none is found it names `v4`. If the version tags
+  are annotated, only the newest is checked, because each one costs a request.
+- A branch such as `main` is named and left. `--branches` pins the commit that it has now,
+  with the comment `# main`.
+
+### What is left alone
+
+Only the ref and the version comment change. A comment that is only a version is
+replaced. Any other comment stays behind the version, as in `# v4.2.2 # needed for x`.
+Renovate updates such a line, while Dependabot only changes the version when it is
+the last word of the comment.
+
+These places are listed with a reason and stay as they are:
+
+- a repository, tag or branch that is not there, or that needs a token
+- a `uses:` without a ref, or one that is not written as `owner/repo@ref`
+- a step in flow form, as in `{uses: a/b@v1}`, a block scalar and a value with escapes
+- a YAML anchor that is also used for something other than `uses:`
+- files with YAML errors, unusual line breaks or bytes that are not UTF-8, and links
+- `slsa-framework/slsa-github-generator`, whose workflows fail without a version tag
+
+### Exit codes and formats
+
+| Code | Meaning |
+| ---- | ------- |
+| 0 | nothing is left to pin |
+| 1 | references are not pinned: the diff would change them, or they were left |
+| 2 | wrong options or configuration |
+| 4 | some could not be looked up, or a file could not be read |
+
+At the rate limit `pin` stops asking, keeps what it has found, says when to run it again and
+exits with 4. After `--write` the next run only asks for the rest. To check pins in CI,
+`sentinel-lint scan` does it without the network.
+
+`--format json` lists `pinned` with `file`, `line`, `column`, `uses`, `kind`, `commit` and
+`version`, and `left` with a `code` and a `reason`. The codes are `branch`, `not-found`,
+`no-ref`, `not-literal`, `needs-tag`, `not-editable`, `not-written`, `lookup-failed` and
+`not-looked-up`.
+
 ## Baseline
 
 A baseline records the findings a project already has, so that only new

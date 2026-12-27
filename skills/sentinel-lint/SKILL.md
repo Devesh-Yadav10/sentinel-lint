@@ -9,7 +9,9 @@ description: Check repository changes for security policy violations with sentin
    first line is the verdict; anything but PASS means work is left.
 2. For any finding you do not understand, run `sentinel-lint explain <rule-id>`.
 3. Fix the files. Workflow `run:` injection findings can often be previewed
-   with `sentinel-lint scan . --fix-dry-run`.
+   with `sentinel-lint scan . --fix-dry-run`. For `actions/unpinned-action`,
+   `sentinel-lint pin .` shows the commits as a diff and `--write` writes them. It
+   asks api.github.com, so use it only when network access is fine.
 4. Run the exact command printed at the end of the report. Repeat until PASS.
 
 Rules:
