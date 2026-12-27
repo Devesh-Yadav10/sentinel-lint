@@ -3725,6 +3725,53 @@ test('text written to a descriptor path is found under that path too', () => {
   ]) assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
 });
 
+const runsFile = (script) => events(script).some(({ kind }) => kind === 'shell-input');
+
+test('a script file is the same file under another spelling of its path', () => {
+  for (const script of [
+    'echo "$TAINTED" > f.sh\n. ./f.sh',
+    'echo "$TAINTED" > f.sh\nsource ./f.sh',
+    'echo "$TAINTED" > f.sh\nbash ./f.sh',
+    'echo "$TAINTED" > f.sh\nbash -- ./f.sh',
+    'echo "$TAINTED" > ./f.sh\nbash f.sh',
+    'echo "$TAINTED" > dir/../f.sh\nbash f.sh',
+    'echo "$TAINTED" > a//f.sh\nbash a/f.sh',
+    'echo "$TAINTED" > a/./b/../f.sh\nbash ./a/f.sh',
+    'echo "$TAINTED" > /tmp//x/../f.sh\nbash /tmp/f.sh',
+    'echo "$TAINTED" > ../f.sh\nbash ./../f.sh',
+    'echo "$TAINTED" > f.sh\nbash "$PWD/f.sh"',
+    'echo "$TAINTED" > "${PWD}/f.sh"\nbash f.sh',
+    'echo "$TAINTED" > f.sh\nbash "$(pwd)/f.sh"',
+    'echo "$TAINTED" > ~/f.sh\nbash "$HOME/f.sh"',
+    'echo "$TAINTED" > "$DIR/f.sh"\nbash "$DIR//f.sh"',
+    'echo "$TAINTED" | tee ./f.sh\nbash f.sh',
+    'echo "$TAINTED" > f.sh\ncp ./f.sh g.sh\nbash ./g.sh',
+    'echo "$TAINTED" > f.sh\nbash < ./f.sh',
+    'echo "$TAINTED" > f.sh\ncat ./f.sh | bash',
+    'echo "$TAINTED" > ./f.sh\necho fixed >> f.sh\nbash f.sh',
+    'exec 3> ./f.sh\necho "$TAINTED" >&3\nbash f.sh',
+  ]) assert.ok(runsFile(script), script);
+  assert.ok(events('echo "$TAINTED" > f.sh\neval "$(cat ./f.sh)"').length > 0);
+  assert.ok(events('echo "$TAINTED" > f.sh\nvalue=$(<./f.sh)\nbash -c "$value"').length > 0);
+});
+
+test('odd file names do not stop the scan', () => {
+  for (const name of ['""', '.', '..', '/', '//', './', '../..', '/..', '~', '"$PWD"', '"$HOME"', '"$PWD/"', '"${PWD:-x}"', '$()', '"$(pwd)"', '*', '{a,b}/f.sh', '$1', '"$@"', '"a\nb"', "$'\\x00'", 'x'.repeat(5000), './'.repeat(5000) + 'f.sh', '../'.repeat(3000) + 'f.sh']) {
+    for (const script of [`echo "$TAINTED" > ${name}\nbash ${name}\n${name}`, `cd ${name}\npushd ${name}\npopd\npopd\ncd -\necho "$TAINTED" > f.sh\n./f.sh`, `cd\ncd -\npopd\npushd\npushd +1\ncd a b\ncd -- ${name}`]) {
+      assert.ok(Array.isArray(events(script)), script.slice(0, 80));
+    }
+  }
+});
+
+test('a workflow that runs the script file it wrote is reported', async (t) => {
+  const run = async (script) => byRule(await scanWorkflow(t, taintedWorkflow(`      - env:
+          PR_TITLE: \${{ github.event.pull_request.title }}
+        run: ${script}
+`)), DATAFLOW);
+  for (const script of ['echo "$PR_TITLE" > f.sh; . ./f.sh']) assert.equal((await run(script)).length, 1, script);
+  assert.deepEqual(await run('echo "$PR_TITLE" > title.txt; ./tool title.txt'), []);
+});
+
 test('a filter that names its files does not read a redirected one', () => {
   const run = (command) => events('echo "$TAINTED" > notes.txt\nvalue=$(' + command + ' < notes.txt)\neval "$value"');
   for (const command of ['cat fixed.txt', 'cat -- fixed.txt', 'sort fixed.txt', 'sed s/a/b/ fixed.txt', 'grep -v a fixed.txt other.txt']) {

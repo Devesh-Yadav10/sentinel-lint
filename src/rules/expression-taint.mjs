@@ -749,7 +749,64 @@ function isHereStringTarget(command, index, item) {
 
 /** The name of a file as it is written, so that `"$FILE"` is the same file each time. */
 function fileKey(word) {
-  return staticWordText(word) ?? word.parts.map((part) => (part.kind === 'literal' && part.name === undefined ? part.text : `\u0000${part.name ?? part.start}\u0000`)).join('');
+  return staticWordText(word) ?? word.parts.map((part) => {
+    if (part.kind === 'literal' && part.name === undefined) return part.text;
+    if (part.kind === 'substitution' && part.tokens.length === 1 && staticWordText(part.tokens[0]) === 'pwd') return '\u0000PWD\u0000';
+    // "${PWD%/*}" is another folder.
+    const changed = /^(?:PWD|HOME)$/.test(part.name) && part.arrayOperation === true && part.whenEmpty !== true;
+    return `\u0000${part.name ?? part.start}${changed ? '%' : ''}\u0000`;
+  }).join('');
+}
+
+// Linux opens no longer path. It also keeps the work for one path small.
+const MAX_PATH_LENGTH = 4096;
+
+/**
+ * The path that a name from `fileKey` stands for in a folder, without `.`,
+ * `//` and `dir/..`. Paths are relative to the folder where the script starts.
+ * A variable in front counts as an absolute path, unless its value is known.
+ */
+function filePath(folder, name, fixedValue) {
+  if (name.length > MAX_PATH_LENGTH) return name;
+  const variable = /^\u0000([A-Za-z_]\w*)\u0000/.exec(name)?.[1];
+  let path = name.replace(/^\u0000PWD\u0000(?=\/|$)/, '.').replace(/^\u0000HOME\u0000(?=\/|$)/, '~');
+  const start = path === name && variable !== undefined ? fixedValue?.(variable) ?? '/' : path;
+  if (folder !== '' && !/^[/~\u0000]/.test(start)) path = `${folder}/${path}`;
+  const isAbsolute = path.startsWith('/');
+  const kept = [];
+  for (const piece of path.split('/')) {
+    if (piece === '' || piece === '.') continue;
+    const last = kept.at(-1);
+    if (piece !== '..') kept.push(piece);
+    // What is above a folder that only a variable names is not known.
+    else if (last !== undefined && last !== '..' && !/^~|\u0000/.test(last)) kept.pop();
+    else if (last !== undefined || !isAbsolute) kept.push(piece);
+  }
+  return (isAbsolute ? '/' : '') + kept.join('/');
+}
+
+const FOLDER_COMMANDS = new Set(['cd', 'pushd', 'popd']);
+const START_FOLDER = Object.freeze({ path: '', previous: null, stack: null });
+
+/** A folder that nothing is known about. No other place in the script has the same one. */
+function unknownFolder(folder, start) {
+  return { ...folder, path: `\u0000cd ${start}\u0000`, previous: folder.path };
+}
+
+/** The folder behind `cd`, `pushd` or `popd`. */
+function folderAfter(words, commandIndex, folder, fixedValue) {
+  const name = staticWordText(words[commandIndex]);
+  const unknown = unknownFolder(folder, words[commandIndex].start);
+  const stack = name === 'pushd' ? { path: folder.path, next: folder.stack } : folder.stack;
+  const operands = words.slice(commandIndex + 1).filter((word) => !/^-(?:[LPe@]+|-)$/.test(staticWordText(word) ?? ''));
+  if (name === 'popd') return operands.length === 0 && stack !== null ? { path: stack.path, previous: folder.path, stack: stack.next } : { ...unknown, stack: null };
+  if (operands.length === 0 && name === 'cd') return { path: '~', previous: folder.path, stack };
+  if (operands.length !== 1) return { ...unknown, stack: null };
+  const target = fileKey(operands[0]);
+  if (target === '-' && name === 'cd') return folder.previous === null ? unknown : { path: folder.previous, previous: folder.path, stack };
+  const isKnown = !/^[-+]|(?<!^)\u0000(?!\/|$)|^\u0000(?!PWD\u0000|HOME\u0000)/.test(target) && (operands[0].canExpand !== true || !/[$`*?[]/.test(target));
+  const path = isKnown ? filePath(folder.path, target, fixedValue) : unknown.path;
+  return { path: path.length > MAX_PATH_LENGTH / 4 ? unknown.path : path, previous: folder.path, stack };
 }
 
 /** The descriptor in front of a redirection operator, or the default standard input. */
@@ -2208,6 +2265,41 @@ function splitSimpleCommands(tokens, bashArrays = false) {
 }
 
 /**
+ * What the script wrote into files. A write counts for the path of the file,
+ * and also for its name as it is written: behind a `cd` the same name can
+ * still be the same file. A nested script starts from the files around it.
+ */
+class WrittenFiles {
+  constructor(outer = null) {
+    this.outer = outer;
+    this.folder = outer?.folder ?? START_FOLDER;
+    this.fixedValue = outer?.fixedValue;
+    this.byName = new Map();
+    this.byPath = new Map();
+  }
+
+  named(name) {
+    return this.byName.has(name) ? this.byName.get(name) : this.outer?.named(name);
+  }
+
+  at(path) {
+    return this.byPath.has(path) ? this.byPath.get(path) : this.outer?.at(path);
+  }
+
+  get(name) {
+    const path = filePath(this.folder.path, name, this.fixedValue);
+    const written = this.named(name);
+    return written === undefined || written.path === path ? this.at(path) : strongerUse(this.at(path), written.use);
+  }
+
+  set(name, use) {
+    const path = filePath(this.folder.path, name, this.fixedValue);
+    this.byName.set(name, { path, use });
+    this.byPath.set(path, use);
+  }
+}
+
+/**
  * Tainted names by the value they came from. A nested script starts from what
  * is visible around it and keeps its changes to itself. Nothing is copied, so
  * many names and many commands in one script do not multiply.
@@ -2217,7 +2309,7 @@ class TaintState {
     this.outer = outer;
     this.own = new Map();
     this.ownArrays = new Map();
-    this.ownFiles = new Map();
+    this.files = new WrittenFiles(outer?.files);
     this.forgetsNumbers = false;
   }
 
@@ -2250,17 +2342,15 @@ class TaintState {
   }
 
   getFile(name) {
-    if (this.ownFiles.has(name)) return this.ownFiles.get(name);
-    return this.outer?.getFile?.(name);
+    return this.files.get(name);
   }
 
   setFile(name, use) {
-    this.ownFiles.set(name, use);
+    this.files.set(name, use);
   }
 
   deleteFile(name) {
-    if (this.outer === null) this.ownFiles.delete(name);
-    else this.ownFiles.set(name, undefined);
+    this.files.set(name, undefined);
   }
 
   delete(name) {
@@ -2278,6 +2368,7 @@ class TaintState {
 class PreCommandState {
   constructor(state) {
     this.state = state;
+    this.files = state.files;
     this.previous = new Map();
   }
 
@@ -2300,6 +2391,7 @@ function stateWithLiveAssignments(preCommandState, state) {
   return {
     get: (name) => state.get(name) ?? preCommandState.get(name),
     getFile: (name) => state.getFile?.(name) ?? preCommandState.getFile?.(name),
+    files: state.files,
   };
 }
 
@@ -2614,7 +2706,9 @@ function runsCommand(parts) {
  * as the attacker's own text unless the whole substitution was understood and
  * every command that gets the text prints something of its own.
  */
-function outputTaint({ tokens, unread }, state, context, depth, arithmetic = false) {
+function outputTaint({ tokens, unread }, outer, context, depth, arithmetic = false) {
+  let state = outer;
+  let moved = null;
   const uses = new Map();
   let strongest = null;
   let incomplete = false;
@@ -2662,6 +2756,13 @@ function outputTaint({ tokens, unread }, state, context, depth, arithmetic = fal
     fromInput = strongerUse(fromInput, fileInputUse(command, words, state, context));
     fromInput = strongerUse(fromInput, mayReadStdin(command, words, context) ? redirectedFileUse(command, state, context) : null);
     fromArguments = strongerUse(fromArguments, namedUse(command, words, state));
+    const { commandName, effectiveIndex } = commandResolution(command.classification);
+    if (FOLDER_COMMANDS.has(commandName) && !command.ownShell) {
+      // The commands behind it read their files in the new folder.
+      moved ??= new WrittenFiles(outer.files);
+      moved.folder = folderAfter(words, effectiveIndex, moved.folder, moved.fixedValue);
+      state = { get: (name) => outer.get(name), getFile: (name) => moved.get(name), files: moved };
+    }
     const any = strongerUse(fromArguments, fromInput);
     if (any === null) continue;
     // $(<file) has no command and prints the file.
@@ -4626,6 +4727,19 @@ function noteTaintAdditionForCommand(command, name) {
   }
 }
 
+/** The innermost block around a command that has a shell of its own, or null. */
+function shellFrame(command) {
+  let { frame } = command;
+  while (frame !== null && frame.ownShell !== true) frame = frame.parent;
+  return frame;
+}
+
+/** True when a function of this script changes the folder of its caller. */
+function functionsMove(commands) {
+  return commands.some((command) => command.inFunctionBody && !command.ownShell && shellFrame(command) === null &&
+    FOLDER_COMMANDS.has(commandResolution(command.classification).commandName));
+}
+
 function analyzeTokens(tokens, state, events, outerContext) {
   const commands = splitSimpleCommands(tokens, outerContext.bashArrays);
   attachFrameRedirections(commands);
@@ -4662,7 +4776,11 @@ function analyzeTokens(tokens, state, events, outerContext) {
     if (written.count !== 1 || !fixed.has(name)) return null;
     return fixed.get(name);
   };
-  const context = { ...outerContext, isSet, fixedValue, functions, functionsRunInput: outerContext.functionsRunInput === true || functionsRunInput(commands), hidesNames: outerContext.hidesNames === true || hidesNames(commands) };
+  const context = { ...outerContext, isSet, fixedValue, functions, functionsRunInput: outerContext.functionsRunInput === true || functionsRunInput(commands), hidesNames: outerContext.hidesNames === true || hidesNames(commands), functionsMove: outerContext.functionsMove === true || functionsMove(commands) };
+  state.files.fixedValue = fixedValue;
+  // Where the script is. A subshell and a function body have a place of their own.
+  let scriptFolder = state.files.folder;
+  const bodyFolders = new Map();
   // What a subshell changed with a builtin, to be put back behind it.
   const subshells = [];
   // Descriptors that the command around this code already opened, and later the
@@ -4681,6 +4799,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
   for (const [commandIndex, command] of commands.entries()) {
     if (!chargeAnalysisWork(context, Math.max(1, command.length))) return;
     current = commandIndex;
+    let shell = shellFrame(command);
+    while (shell !== null && shell.folder === undefined) shell = shellFrame({ frame: shell.parent });
+    state.files.folder = shell?.folder ?? bodyFolders.get(command.functionBody) ?? scriptFolder;
     splitScopes?.enter(current);
     while (subshells.length > 0 && subshells.at(-1).frame.closedAt <= commandIndex) {
       for (const [name, provenance] of subshells.pop().previous) {
@@ -4733,7 +4854,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
       ownPositionals = functionPositionals.get(key);
     }
     const visible = command.inFunctionBody
-      ? { get: (name) => (OWN_IN_FUNCTION_RE.test(name) ? ownPositionals.get(name) : state.get(name)), getFile: (name) => state.getFile(name) }
+      ? { get: (name) => (OWN_IN_FUNCTION_RE.test(name) ? ownPositionals.get(name) : state.get(name)), getFile: (name) => state.getFile(name), files: state.files }
       : state;
     if (emptied.size > 0 && !leavesFilesAlone(command, words, emptied, outputsMayBeOpen(command, persistentOutputs), context)) {
       if (!chargeAnalysisWork(context, emptied.size)) return;
@@ -4784,8 +4905,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         noteTaintAdditionForCommand(command, name);
         return;
       }
-      let { frame } = command;
-      while (frame !== null && frame.ownShell !== true) frame = frame.parent;
+      const frame = shellFrame(command);
       if (frame !== null) {
         if (subshells.at(-1)?.frame !== frame) subshells.push({ frame, previous: new Map() });
         const { previous } = subshells.at(-1);
@@ -5127,6 +5247,17 @@ function analyzeTokens(tokens, state, events, outerContext) {
         nested.forgetsNumbers = true;
         analyzeNestedShellCode(word, nested, events, context, null);
       }
+    }
+
+    const defines = command.operatorsBehind[0] === '(' && command.operatorsBehind[1] === ')';
+    const moves = callsFunction ? context.functionsMove && !defines : FOLDER_COMMANDS.has(resolved.commandName);
+    if (moves && !command.ownShell) {
+      const { folder } = state.files;
+      const next = callsFunction ? unknownFolder(folder, words[0].start) : folderAfter(words, resolved.effectiveIndex, folder, fixedValue);
+      const holder = shellFrame(command);
+      if (holder !== null) holder.folder = next;
+      else if (command.inFunctionBody) bodyFolders.set(command.functionBody, next);
+      else scriptFolder = next;
     }
 
     if (LOCAL_DECLARATIONS.has(resolved.commandName)) {
