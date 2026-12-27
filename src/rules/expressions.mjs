@@ -126,6 +126,9 @@ function inputName(path) {
   return typeof path[1] !== 'string' || path[1] === UNKNOWN || path[1] === INDEX ? ANY_INPUT : path[1];
 }
 
+// Ways to read a variable without its name, in Bash and in PowerShell.
+const READS_ANY_ENV = /\$\{!|\bprintenv\b|(?:^|[\s;|&(`])env\b(?!:)|\bdeclare\s+-\w*[nx]|\benv:(?!\w)|\benv:\w*\*|GetEnvironmentVariables\b|GetEnvironmentVariable\((?!\s*['"]\w+['"])/i;
+
 /** Variables of the runner with text from outside: the name of a branch, and the file with the event. */
 export const RUNNER_TEXT = Object.freeze(['GITHUB_HEAD_REF', 'GITHUB_EVENT_PATH']);
 
@@ -194,14 +197,16 @@ class EnvScope {
   readSources(script) {
     // The name in NAME=value is written there, not read.
     const text = script.replace(/\$\{\{.*?\}\}/gs, ' ').replace(/(^|[\s"'`;&|(])[A-Za-z_]\w*=(?![=~])/g, '$1 ');
-    if (/\$\{!|\bprintenv\b|(?:^|[\s;|&(`])env\b(?!:)|\bdeclare\s+-\w*[nx]/.test(text)) return [{ name: null, outsider: this.outsider, inputs: this.inputs, unknown: true }];
+    if (READS_ANY_ENV.test(text)) return [{ name: null, outsider: this.outsider, inputs: this.inputs, unknown: true }];
+    // PowerShell and cmd do not tell capital letters apart.
+    const ignoresCase = /\benv:|%\w+%|!\w+!|GetEnvironmentVariable/i.test(text);
     const found = [];
     for (const name of new Set(text.match(/[A-Za-z_]\w*/g) ?? [])) {
       const value = this.get(name.toLowerCase());
-      if (value === undefined || !value.spellings.includes(name)) continue;
+      if (value === undefined || !(ignoresCase || value.spellings.includes(name))) continue;
       found.push({ name, ...joinSources([value, { ...NOTHING, unknown: this.isReplaceable(name.toLowerCase()) }]) });
     }
-    for (const name of RUNNER_TEXT) if (text.includes(name)) found.push({ name, outsider: true, inputs: NO_INPUTS, unknown: true });
+    for (const name of RUNNER_TEXT) if ((ignoresCase ? text.toUpperCase() : text).includes(name)) found.push({ name, outsider: true, inputs: NO_INPUTS, unknown: true });
     return found;
   }
 }

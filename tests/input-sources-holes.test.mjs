@@ -324,3 +324,23 @@ test('a copy of a variable, the branch and the event count where text is written
   assert.equal(await run('B=$(jq -r .comment.body "$GITHUB_EVENT_PATH"); eval "$A $B"'), 'error');
   assert.equal(await run('eval "$A"'), 'warning');
 });
+
+test('PowerShell steps are judged in the same way', async (t) => {
+  const step = (script, env = '') => `      - shell: pwsh\n        env:\n          A: \${{ inputs.text }}\n${env}        run: |\n          ${script}\n`;
+  const result = async (on, script, env) => byRule(await scanTree(t, { [`${FLOW}a.yml`]: flow(on, step(script, env)) }), DATAFLOW).map(({ severity, note }) => `${severity} ${note}`);
+  const byHand = /^warning Only someone with write access/;
+  for (const script of ['iex $env:A', '$x = "tool $env:A"; iex $x', '& $env:a']) assert.match((await result(BY_HAND, script)).join(), byHand, script);
+  // The same step, called with the title of a pull request.
+  const called = flow('  workflow_call:\n    inputs: {text: {type: string}}', step('iex $env:A'));
+  const caller = 'on: pull_request_target\npermissions: {}\njobs:\n  a:\n    uses: ./.github/workflows/a.yml\n    with:\n      text: ${{ github.event.pull_request.title }}\n';
+  const [found] = byRule(await scanTree(t, { [`${FLOW}a.yml`]: called, [`${FLOW}b.yml`]: caller }), DATAFLOW);
+  assert.equal(found.severity, 'error');
+  assert.match(found.note, /^Outside contributors can reach this input: \.github\/workflows\/b\.yml:7/);
+  // The worst source of a joined text counts, in any spelling of its name.
+  const both = `${BY_HAND}\n  issue_comment:`;
+  const outside = '          B: ${{ github.event.comment.body }}\n';
+  for (const script of ['$x = "$env:A $env:b"; iex $x', '$x = $env:A + $env:B; & $x', 'iex "$env:A $env:github_head_ref"']) {
+    for (const line of await result(both, script, outside)) assert.match(line, /^error /, script);
+  }
+  assert.match((await result(both, 'iex $env:A; Write-Host $env:B', outside)).join(), byHand);
+});

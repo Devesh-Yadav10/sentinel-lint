@@ -14,6 +14,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- `actions/expression-dataflow` follows untrusted step env values in PowerShell steps, also on Windows runners without a `shell:`. It reports `Invoke-Expression`, `& $env:NAME`, `[scriptblock]::Create`, `pwsh -Command` and inline code such as `cmd /c`. Contributed by [@thecodeworm](https://github.com/thecodeworm) for [#37](https://github.com/draarivpatel-ui/sentinel-lint/issues/37).
 - A text report that fills more than one screen ends with an overview: the critical and error findings to fix first with file and line, one line per rule with its count, and one command that helps next. `actions/unpinned-action` lists each action once there, with the number of places that use it, and counts the actions of the scanned repository itself separately when its git remote is on github.com. Shorter reports, `--quiet`, the other formats and the exit codes stay the same.
 - The step summary of the GitHub Action shows the most severe findings first when it has no room for all of them, and adds one table by rule and one of the actions that are not pinned.
 - A finding can carry a `note`, shown in every report format. A rule of a plugin can set it, and can report some findings with its `lesserSeverity`.
