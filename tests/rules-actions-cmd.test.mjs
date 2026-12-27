@@ -87,7 +87,7 @@ test('cmd reads percent escapes again for CALL, including subroutine arguments',
   assert.deepEqual(uses('call cmd /c echo %%B%%\ncall call t.cmd %%%%B%%%%'), ['%%B%%', '%%%%B%%%%']);
   assert.deepEqual(uses('call t.cmd 100%%%% %%B%%\necho %%B%%\ncall /? %%B%%'), ['%%B%%']);
   // Real cmd.exe only prints the value here, but another cmd reads it again in a pipe.
-  assert.deepEqual(uses('call echo %%B%%\n@call  echo.%%B%%>>out.txt\ncall call echo %%%%B%%%%\nif x==x call echo "%%B%%"'), []);
+  assert.deepEqual(uses('call echo %%B%%\n@call  echo.%%B%%>>%GITHUB_OUTPUT%\ncall call echo %%%%B%%%%\nif x==x call echo "%%B%%"'), []);
   assert.deepEqual(uses('call echo %%B%% | findstr x\n(call echo %%B%%) | findstr x\ncall echo %%B%%>x.cmd'), ['%%B%%', '%%B%%', '%%B%%']);
   const script = 'call :label %%B%%\nexit /b\n:label\necho %1';
   assert.deepEqual(uses(script), ['%%B%%']);
@@ -97,8 +97,8 @@ test('cmd reads percent escapes again for CALL, including subroutine arguments',
 test('cmd keeps a value without quotes inside quoted text', () => {
   const clean = 'set "X=%B:"=%"\n';
   for (const script of [
-    'echo "%B:"=%"', 'echo "%B:"=\'%"', 'echo "%B:"=""%"', 'if "%B:"=%"=="x" echo yes', 'if not "%B:"=%"=="" (echo "%B:"=%") else (echo b)', 'git tag "%B:"=%"', 'gh api "%B:"=%"',
-    'echo K="%B:"=%">>"out.txt"', clean, `${clean}echo "%X%"`, `${clean}if "%X%"=="a" echo yes`, `${clean}set "Y=v%X%"\necho "%Y%"`, `${clean}git tag "%X:a=b%"`, `${delayed}echo "%B:"=%"`,
+    'echo "%B:"=%"', 'echo "%B:"=\'%"', 'echo "%B:"=""%"', 'if "%B:"=%"=="x" echo yes', 'if not "%B:"=%"=="" echo "%B:"=%"', 'git tag "%B:"=%"', 'gh api "%B:"=%"',
+    'echo K="%B:"=%">>"%GITHUB_OUTPUT%"', 'echo "%B:"=%" >nul 2>&1', 'echo K="%B:"=%">>%GITHUB_ENV%', 'echo "%B:"=%" >&2', 'git commit -m "%B:"=%"', 'gh pr comment 1 --body "%B:"=%"', clean, `${clean}echo "%X%"`, `${clean}if "%X%"=="a" echo yes`, `${clean}set "Y=v%X%"\necho "%Y%"`, `${clean}git tag "%X:a=b%"`, `${delayed}echo "%B:"=%"`,
   ]) assert.deepEqual(uses(script), [], script);
   for (const script of [
     'echo "%B%"', 'echo %B:"=%', 'echo "%B:"=\\"%"', 'echo ^"%B:"=%"', 'echo a"b"%B:"=%"', 'echo "%B:"=%" | findstr x', '(echo "%B:"=%") | findstr x', 'cmd /c "echo %B:"=%"', 'cmd /c echo "%B:"=%"',
@@ -108,6 +108,26 @@ test('cmd keeps a value without quotes inside quoted text', () => {
   // One of two copies still has its quotes, and late expansion brings them back.
   assert.deepEqual(uses(`${delayed}set "X=!B!"\nif x==x set "X=%B:"=%"\necho "%X%"`), ['%X%']);
   assert.deepEqual(uses(`${delayed}${clean}echo "%X%"`), ['%X%']);
+});
+
+test('cmd reads a line break in a value as the end of the line inside a block', () => {
+  for (const script of [
+    '(echo "%B:"=%")', '(\necho "%B:"=%"\n)', 'if x==x (\nset "X=%B:"=%"\n)', 'if not "a"=="" (echo "%B:"=%") else (echo b)', '(echo K="%B:"=%")>>%GITHUB_ENV%', 'for %%i in (1) do (git tag "%B:"=%")',
+    'git tag a ^\n(\nset "X=%B:"=%"\n)',
+  ]) assert.equal(uses(script).length, 1, script);
+  assert.deepEqual(uses('(\nset "X=%B:"=%"\n)\necho "%X%"'), ['%B:"=%', '%X%']);
+  // `set X="..."` keeps its quotes, so the next pair ends the quoted text.
+  assert.deepEqual(uses('set X="%B:"=%"\necho "%X%"'), ['%X%']);
+});
+
+test('cmd reports text in a file that another shell can run', () => {
+  const clean = 'set "X=%B:"=%"\n';
+  for (const script of [
+    'call echo %%B%% > a.ps1', 'call echo %%B%% > a.sh', 'call echo %%B%% > a.txt', '(call echo %%B%%) > run.bat', '(\ncall echo %%B%%\n)>>run.bat 2>nul', '((call echo %%B%%)) 2>nul > run.bat', 'set "S=run.bat"\ncall echo %%B%% > %S%', 'set "OUT=x.cmd"\ncall echo %%B%%>"%OUT%"', 'if x==x (call echo %%B%%) > a.sh', 'for %%i in (1 2) do (call echo %%B%%) >> a.sh',
+    'echo Write-Host "%B:"=%" > a.ps1', 'echo echo "%B:"=%" >> a.sh', '(echo echo "%B:"=%") >> a.sh', 'set "OUT=x.cmd"\necho "%B:"=%">"%OUT%"', 'call :w > a.sh\nexit /b\n:w\necho "%B:"=%"', 'git submodule foreach "echo %B:"=%"', 'git rebase -x "echo %B:"=%" main', 'git -c "alias.x=!echo %B:"=%" x', 'git push "--receive-pack=%B:"=%" origin', 'gh alias set x "!echo %B:"=%"',
+    'path "%B:"=%"', 'ftype "%B:"=%"', 'set "%B:"=%=x"', 'set "%B:"=%"',
+  ]) assert.equal(uses(script).length, 1, script);
+  assert.equal(uses(`${clean}echo echo "%X%" > a.sh`).length, 1);
 });
 
 test('cmd ends a remark at its line, also behind a caret', () => {

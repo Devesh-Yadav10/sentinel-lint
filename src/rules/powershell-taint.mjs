@@ -592,7 +592,7 @@ class Reader {
       value = { type: 'group', body: this.group('(', ')'), list: true };
     } else if (char === '@' && this.peek(1) === '{') {
       this.index += 1;
-      value = { type: 'hash', body: this.pairs() };
+      value = { type: 'hash', ...this.pairs() };
     } else if (char === '@' && this.isQuote(this.peek(1)) && /^[^\S\n]*(?:\n|$)/.test(this.text.slice(start + 2, start + 200))) value = this.hereString();
     else if (this.isQuote(char)) value = this.string();
     if (value === null) this.index = start;
@@ -644,9 +644,14 @@ class Reader {
     }
   }
 
+  /** The values of `@{ Name = value }`, and `keys` with their names when each one is fixed text. */
   pairs() {
     this.index += 1;
     const values = [];
+    const keys = [];
+    const known = new Set();
+    let key = null;
+    let isClear = true;
     this.nested(() => {
       for (;;) {
         this.skipSpace(true);
@@ -661,16 +666,31 @@ class Reader {
           this.index += 1;
           this.skipSpace(true);
           const value = this.statement();
-          if (value !== null) values.push(value);
+          if (key === null || value === null || known.has(key)) isClear = false;
+          known.add(key);
+          if (value !== null) {
+            values.push(value);
+            keys.push(key);
+          }
+          key = null;
         } else if (char !== ';') {
-          const key = this.match(/[\p{L}\p{N}_-]+/uy)?.[0];
-          if (key !== undefined) this.index += key.length;
-          else values.push(this.word());
+          const name = this.match(/[\p{L}\p{N}_-]+/uy)?.[0];
+          if (key !== null) isClear = false;
+          if (name !== undefined) {
+            this.index += name.length;
+            key = name.toLowerCase();
+          } else {
+            const word = this.word();
+            if (word.type === 'string' && word.values.length === 0) key = word.text.value.toLowerCase();
+            else isClear = false;
+            values.push(word);
+            keys.push(null);
+          }
         }
         if (this.index === start) this.index += 1;
       }
     });
-    return values;
+    return { body: values, keys: isClear ? keys : null };
   }
 
   hereString() {
@@ -818,6 +838,9 @@ class Walk {
     this.blocks = new Map();
     this.shapes = new Map();
     this.missing = new Set();
+    // Variables that something reads or changes, and those that a call gets as `@name`.
+    this.touched = new Set();
+    this.splatted = new Set();
     this.nesting = 0;
   }
 
@@ -873,6 +896,15 @@ class Walk {
     };
   }
 
+  /** Code that uses an object can change what is in it, also under another name. */
+  touch({ name }) {
+    const key = variableKey(name);
+    if (this.touched.has(key)) return;
+    this.touched.add(key);
+    // A splat above can be in a loop or a function.
+    if (this.splatted.has(key)) this.changed = true;
+  }
+
   assign(scope, target, value, replaces) {
     if (target === null || target === undefined) return;
     if (target.type === 'cast') {
@@ -903,7 +935,9 @@ class Walk {
 
   /** An object is the same one in every scope that can see it. */
   addTo(scope, holder, value) {
-    if (holder.type !== 'variable' || value.uses.length === 0) return;
+    if (holder.type !== 'variable') return;
+    this.touch(holder);
+    if (value.uses.length === 0) return;
     const key = variableKey(holder.name);
     this.bind(scope, key, join([scope.get(key)?.value, value]), holder);
     this.widen(scope, key, value, holder);
@@ -1063,12 +1097,27 @@ class Walk {
       const everything = join([...values, input]);
       return { given: new Map(), args: everything, rest: everything };
     };
-    if (items.some(({ text }) => /^@\w/.test(text))) return all();
+    if (items.some(({ text, value }) => /^@\w/.test(text) && !value.entries)) return all();
     const others = [];
+    const loose = [];
     const taken = new Set();
     let onlyValues = false;
     for (let index = 0; index < items.length; index += 1) {
       const { text, value, isGlued } = items[index];
+      if (/^@\w/.test(text)) {
+        // `@name` with the pairs of a table gives each one by its name.
+        for (const [name, held] of value.entries) {
+          const found = this.named(shape, name);
+          if (found === undefined || (found === null && shape.isAdvanced)) return all();
+          // An unknown one goes to $args alone.
+          if (found === null) loose.push(held);
+          else {
+            taken.add(found);
+            if (found.parameter !== null) give(found.parameter, held);
+          }
+        }
+        continue;
+      }
       if (!onlyValues && text === '--' && !isGlued) {
         onlyValues = true;
         continue;
@@ -1099,7 +1148,7 @@ class Walk {
     }
     // An option that the function does not know goes to $args, or to its parameter for the rest, with what follows it.
     const free = [];
-    const args = [];
+    const args = loose;
     for (let index = 0; index < others.length; index += 1) {
       if (!others[index].isOption) free.push(others[index].value);
       else {
@@ -1256,7 +1305,10 @@ class Walk {
   value(node, scope, input = null) {
     if (node === null || node === undefined || !this.charge()) return NOTHING;
     switch (node.type) {
-      case 'variable': return this.read(scope, node);
+      case 'variable': {
+        this.touch(node);
+        return this.read(scope, node);
+      }
       case 'text': return { ...NOTHING, literal: node.text, head: node.text.value };
       case 'string': {
         if (node.values.length === 0) return { ...NOTHING, literal: node.text, head: node.text.value };
@@ -1270,7 +1322,11 @@ class Walk {
         const value = this.body(node.body, scope);
         return node.list === true ? { ...value, list: true, literal: null } : value;
       }
-      case 'hash': return join(node.body.map((value) => this.value(value, scope)), { list: false });
+      case 'hash': {
+        const values = node.body.map((value) => this.value(value, scope));
+        const entries = node.keys === null ? undefined : new Map(node.keys.map((key, index) => [key, values[index]]).filter(([key]) => key !== null));
+        return join(values, { list: false, entries });
+      }
       case 'block': return { ...NOTHING, block: node, output: this.block(node, scope, { input }) };
       case 'cast': {
         const value = this.value(node.value, scope, input);
@@ -1445,7 +1501,11 @@ class Walk {
     const value = this.value(node, scope, input);
     if (!/^@\w+$/.test(text)) return value;
     const held = this.read(scope, { name: text.slice(1), start: value.literal.at(0), end: value.literal.end(text.length) });
-    return held.uses.length === 0 ? value : { ...held, literal: null, list: true, head: text };
+    const key = variableKey(text.slice(1));
+    this.splatted.add(key);
+    const known = this.touched.has(key) ? undefined : held.entries;
+    const entries = known && new Map([...known].map(([name, { uses }]) => [name, uses.length === 0 ? NOTHING : { ...NOTHING, uses: held.uses.filter(({ sourceEnv }) => uses.some((use) => use.sourceEnv === sourceEnv)) }]));
+    return held.uses.length === 0 && !entries ? value : { ...held, literal: null, list: true, head: text, entries };
   }
 
   command(node, scope, input) {

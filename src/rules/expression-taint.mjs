@@ -431,15 +431,18 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     return current;
   }
 
-  function addLiteral(literal, start, end) {
+  /** `kept` is the text that a program gets when it has more backslashes than the part, as in "s/a\/b/". */
+  function addLiteral(literal, start, end, kept = literal) {
     if (literal.length === 0) return;
     const word = ensureWord();
     const last = word.parts[word.parts.length - 1];
     if (last !== undefined && last.kind === 'literal' && last.name === undefined) {
+      if (kept !== literal || last.kept !== undefined) last.kept = (last.kept ?? last.text) + kept;
       last.text += literal;
       last.end = baseOffset + end;
     } else {
       word.parts.push(makeLiteral(literal, baseOffset + start, baseOffset + end));
+      if (kept !== literal) word.parts.at(-1).kept = kept;
     }
     word.end = baseOffset + end;
   }
@@ -514,7 +517,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       }
       if (index + 1 < text.length) {
         ensureWord().hadEscape = true;
-        addLiteral(text[index + 1], index, index + 2);
+        addLiteral(text[index + 1], index, index + 2, quote === '"' && !/["$`\\]/.test(text[index + 1]) ? `\\${text[index + 1]}` : undefined);
         index += 2;
         continue;
       }
@@ -2321,6 +2324,25 @@ function splitSimpleCommands(tokens, bashArrays = false) {
   return commands;
 }
 
+const MAX_COPIED_FILES = 500;
+
+/** The fixed texts of a piece of a path with `*`, `?` or `[a-z]` between them. */
+const globTexts = (piece) => piece.split(/\*|\?|\[[^\]]{0,100}\]/);
+
+/** True when such a piece can stand for a name. `?` and `[a-z]` count like `*`. */
+function fitsName(texts, name) {
+  if (texts.length === 1) return texts[0] === name;
+  const last = texts.at(-1);
+  if (!name.startsWith(texts[0])) return false;
+  let from = 0;
+  for (const text of texts.slice(0, -1)) {
+    const at = name.indexOf(text, from);
+    if (at === -1) return false;
+    from = at + text.length;
+  }
+  return name.length - last.length >= from && name.endsWith(last);
+}
+
 /**
  * What the script wrote into files. A write counts for the path of the file,
  * and also for its name as it is written: behind a `cd` the same name can
@@ -2352,6 +2374,34 @@ class WrittenFiles {
       if (files !== null) return files.textByPath.get(path);
     }
     return null;
+  }
+
+  /**
+   * The files that a name with `*` in it, or a folder, brings along: what they
+   * hold, and their names behind the last piece of it. `target` is the new place.
+   */
+  below(name, target, isRecursive, context) {
+    const path = this.path(name);
+    // cp does not copy a folder into itself.
+    const ownFolder = `${this.path(target)}/`;
+    const pattern = path === '' ? [] : path.split('/').map(globTexts);
+    const hasGlob = pattern.some((texts) => texts.length > 1);
+    const found = new Map();
+    for (let files = this; files !== null; files = files.outer) {
+      for (const known of [files.byPath, files.textByPath]) {
+        if (!chargeAnalysisWork(context, known.size)) return [];
+        for (const key of known.keys()) {
+          if (found.size === MAX_COPIED_FILES) return [...found.values()];
+          const pieces = key.split('/');
+          const isFile = pieces.length === pattern.length;
+          if (found.has(key) || key.startsWith(ownFolder) || (isFile ? !hasGlob : pieces.length < pattern.length || !isRecursive || (pattern.length === 0 && /^(?:$|~|\.\.|\u0000)/.test(pieces[0]))) || !pattern.every((texts, index) => fitsName(texts, pieces[index]))) continue;
+          let holder = this;
+          while (holder !== null && !holder.textByPath.has(key)) holder = holder.outer;
+          found.set(key, { use: this.at(key), text: holder?.textByPath.get(key) ?? null, named: pieces.slice(Math.max(0, pattern.length - 1)), inside: pieces.slice(pattern.length) });
+        }
+      }
+    }
+    return [...found.values()];
   }
 
   setText(name, piece) {
@@ -3552,7 +3602,8 @@ function commandResolution(classification) {
   };
 }
 
-const XARGS_VALUE_RE = /^(?:-[EILPRSJadns]|--(?:arg-file|delimiter|max-args|max-chars|max-lines|max-procs))$/;
+// Short options of xargs can be joined, as in `-0rn 1`. The last one can take the next word.
+const XARGS_VALUE_RE = /^(?:-[0optrx]*[EILPRSJadns]|--(?:arg-file|delimiter|max-args|max-chars|max-lines|max-procs))$/;
 
 /** The commands that `xargs` or `find -exec` start, as candidates. Their input is not the one of this command. */
 function startedCommands(words, { baseName, effectiveIndex }) {
@@ -4605,53 +4656,145 @@ function fixedOutputText(command, words, { baseName, effectiveIndex }, context) 
   return { text, spots };
 }
 
+/** Reads a sed script piece by piece, and knows whether the next text goes into the output. */
+class SedReader {
+  constructor() {
+    this.state = 'start';
+    this.mark = '/';
+    this.escaped = false;
+  }
+
+  /** In the second half of `s|a|b|`, or in the text of `a`, `i` and `c`. */
+  get writes() {
+    return this.state === 'replace' || this.state === 'text';
+  }
+
+  read(text) {
+    for (const char of text) this.step(char);
+  }
+
+  step(char) {
+    const { state } = this;
+    if (this.escaped) {
+      this.escaped = false;
+      // `\|text|` is an address with another mark.
+      if (state === 'start') [this.mark, this.state] = [char, 'address'];
+    } else if (char === '\\' && state !== 'mark') this.escaped = true;
+    else if (state === 'mark') [this.mark, this.state] = [char, 'find'];
+    else if (state === 'address' || state === 'find' || state === 'replace') {
+      if (char === this.mark) this.state = { address: 'start', find: 'replace', replace: 'other' }[state];
+    } else if (char === '\n') this.state = 'start';
+    else if (state === 'other') {
+      if (char === ';' || char === '}') this.state = 'start';
+    } else if (state === 'start') {
+      if (char === '/') [this.mark, this.state] = [char, 'address'];
+      else if (char === 's' || char === 'y') this.state = 'mark';
+      else if (/[aic]/.test(char)) this.state = 'text';
+      else if (/[A-Za-z:=#]/.test(char) && char !== 'I') this.state = 'other';
+    }
+  }
+}
+
 /**
- * The parts of a sed command that go into its output: what stands behind the
- * second mark of `s|a|b|`, or in the text of `a`, `i` and `c`. `files` are the
- * files that `-i` changes, or null.
+ * The parts of a sed command that go into its output. `files` are the files
+ * that `-i` changes, or null, and `programs` those with the script, as in `-f a.sed`.
  */
 function sedOutput(words) {
   const scripts = [];
+  const programs = [];
   const files = [];
   let inPlace = false;
   for (let index = 0; index < words.length; index += 1) {
     const text = staticWordText(words[index]);
-    if (text === '-e' || text === '--expression') scripts.push(words[index += 1]);
-    else if (text === '-f' || text === '--file' || text === '-l') index += 1;
+    const first = words[index].parts[0];
+    // `-e"s|a|$B|"` in one word.
+    const glued = first?.kind === 'literal' ? /^(?:-[nErszu]*e|--expression=)(?=[^])/.exec(first.text)?.[0] : undefined;
+    if (/^(?:-[nErszu]*e|--expression)$/.test(text ?? '')) scripts.push(words[index += 1]);
+    else if (glued !== undefined) scripts.push({ parts: [{ ...first, text: first.text.slice(glued.length), kept: (first.kept ?? first.text).slice(glued.length) }, ...words[index].parts.slice(1)] });
+    else if (/^(?:-[nErszu]*f|--file)$/.test(text ?? '')) programs.push(fileKey(words[index += 1] ?? words[index - 1]));
+    else if (/^(?:-f|--file=)[^]/.test(text ?? '')) programs.push(text.replace(/^(?:-f|--file=)/, ''));
+    else if (text === '-l') index += 1;
     else if (text !== null && /^(?:-[nErszu]*i|--in-place)/.test(text)) inPlace = true;
     else if (text === null || !text.startsWith('-')) files.push(words[index]);
   }
   // `sed -i '' ...` is the form on macOS.
   while (files.length > 0 && staticWordText(files[0]) === '') files.shift();
-  if (scripts.length === 0) scripts.push(files.shift());
+  if (scripts.length === 0 && programs.length === 0) scripts.push(files.shift());
   const parts = scripts.flatMap((word) => {
-    let before = '';
-    let mark = null;
-    let marks = 0;
-    let isInsert = false;
+    const reader = new SedReader();
     return (word?.parts ?? []).filter((part) => {
-      if (part.kind !== 'literal') return mark === null ? isInsert : marks > 1;
-      const { text } = part;
-      if (mark === null && before.length < 200) {
-        const all = before + text;
-        before = all.slice(0, 200);
-        mark = /^[^;{}]*?s([^\w\s])/.exec(before)?.[1] ?? null;
-        if (mark !== null) marks = all.split(mark).length - 1;
-        isInsert = /^\s*(?:(?:\d+|\$|\/[^/]*\/)\s*)?[aic](?:\\|\s)/.test(before);
-      } else if (mark !== null) marks += text.split(mark).length - 1;
-      return false;
+      if (part.kind === 'literal') reader.read(part.kept ?? part.text);
+      // A value ends an escape, and it can be the address or the mark.
+      else reader.escaped = false;
+      return part.kind !== 'literal' && reader.writes;
     });
   });
-  return { parts, files: inPlace ? files : null };
+  return { parts, programs, files: inPlace ? files : null };
+}
+
+/** The fixed text of files that a filter such as `cat a b` or `sed s/x/y/ a` prints, from the files or its input. */
+function copiedTexts(command, words, state, context) {
+  const { candidates, identityCertain } = command.classification;
+  const [candidate] = candidates;
+  if (context.writtenScripts === null || candidate === undefined || identityCertain !== true || context.functionNames.has(candidate.commandName)) return [];
+  if (candidate.baseName !== 'tee' && !INPUT_COPIES.has(candidate.baseName)) return [];
+  const pieces = [];
+  const add = (word) => {
+    const piece = state.files.text(fileKey(word));
+    if (piece !== null && !pieces.includes(piece)) pieces.push(piece);
+  };
+  const operands = candidate.baseName === 'tee' ? [] : words.slice(candidate.effectiveIndex + 1);
+  if (!chargeAnalysisWork(context, operands.length + 1)) return [];
+  if (candidate.baseName === 'tee' || operands.some((word) => staticWordText(word) === '-') || mayReadStdin(command, words, context)) {
+    pieces.push(...context.pipedTexts ?? []);
+    for (const [index, item] of command.entries()) if (item.type === 'redirection-operator' && item.token.operator === '<' && command[index + 1]?.word !== undefined) add(command[index + 1].word);
+  }
+  for (const word of operands.slice(0, 100)) add(word);
+  return pieces;
+}
+
+/** The fixed text that `echo` and the like print, as a list with one piece or none. */
+function printedText(command, words, context) {
+  const { candidates, identityCertain } = command.classification;
+  if (context.writtenScripts === null || candidates.length !== 1 || identityCertain !== true || context.functionNames.has(candidates[0].commandName)) return [];
+  const printed = fixedOutputText(command, words, candidates[0], context);
+  return printed === null ? [] : [{ ...printed, before: null, expands: /[$`]/.test(printed.text) }];
+}
+
+/** Text that is made of the text of other files, behind what the file had before. */
+function joinedText(sources, before) {
+  if (sources.length === 1 && before === null) return sources[0];
+  return { text: '', spots: [], sources, before, expands: before?.expands === true || sources.some(({ expands }) => expands) };
+}
+
+/** The pieces of a text in order, each one once. */
+function textPieces(last, budget) {
+  const pieces = [];
+  const seen = new Set();
+  const open = [[last, false]];
+  while (open.length > 0) {
+    const [piece, isRead] = open.pop();
+    if (piece === null) continue;
+    if (isRead) {
+      if (piece.text !== '') pieces.push(piece);
+      continue;
+    }
+    if (seen.has(piece) || !spendBudget(budget, 1 + (piece.sources?.length ?? 0))) continue;
+    seen.add(piece);
+    open.push([piece, true]);
+    for (const source of [...piece.sources ?? []].reverse()) open.push([source, false]);
+    open.push([piece.before, false]);
+  }
+  return pieces;
 }
 
 /** Remember what a command such as `cat input > file` or `tee file` put into a file. */
-function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclobber, preCommandState, state, context) {
+function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclobber, preCommandState, state, context, copied) {
   const { candidates, identityCertain } = command.classification;
   // The shell empties the file, whatever the command is. For a block, that was at its start.
   const endsBlock = command.closedSubshell !== null || command.classification.frameOps.some(({ op }) => op === 'close');
   if (!endsBlock) for (const { text, append, force } of stdoutTargets) if (!append && (force || !noclobber) && command.executionCertain === true) state.files.setText(text, null);
-  const copy = candidates.find(({ baseName }) => /^(?:cp|mv|ln|install)$/.test(baseName));
+  const copy = candidates.find(({ baseName }) => /^(?:cp|mv|ln|install|rsync)$/.test(baseName));
   if (copy !== undefined) {
     const operands = words.slice(copy.effectiveIndex + 1).map(fileKey);
     // The word behind `install -m` is a mode and no file.
@@ -4660,10 +4803,21 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
     // -S has a value in GNU install and none on macOS.
     const all = filesWith(/^(?:-[A-Za-z]*[gmoS]|--(?:group|mode|owner|suffix))$/);
     const files = all.length === 1 ? filesWith(/^(?:-[A-Za-z]*[gmo]|--(?:group|mode|owner|suffix))$/) : all;
+    // `cp -t dir file` has the folder in front.
+    const folderAt = copy.baseName === 'rsync' ? -1 : operands.findIndex((text) => /^(?:-[A-Za-z]*t|--target-directory(?:=[^]*)?)$/.test(text));
+    if (folderAt !== -1) {
+      const folder = operands[folderAt].includes('=') ? operands[folderAt].replace(/^[^=]*=/, '') : operands[folderAt + 1];
+      if (files.includes(folder)) files.splice(files.indexOf(folder), 1);
+      files.push('', folder ?? '');
+    }
     const use = files.length === 2 ? state.getFile(files[0]) : null;
     if (use !== null && use !== undefined) state.setFile(files[1], use);
-    const fixedText = files.length === 2 ? state.files.text(files[0]) : null;
-    if (files.length === 2 && (fixedText !== null || command.executionCertain === true)) state.files.setText(files[1], fixedText);
+    // A copy that may not happen leaves the text from before, and so does one into a folder.
+    const addText = (target, text, replaces) => {
+      if (text !== null) state.files.setText(target, joinedText([text], replaces ? null : state.files.text(target)));
+      else if (replaces) state.files.setText(target, null);
+    };
+    if (files.length === 2) addText(files[1], state.files.text(files[0]), command.executionCertain === true);
     // The last word can be a folder. Then every file keeps its name in there.
     if (!chargeAnalysisWork(context, files.length)) return;
     for (const file of files.slice(0, -1)) {
@@ -4672,8 +4826,20 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
       const inFolder = `${files.at(-1)}/${name}`;
       const moved = state.getFile(file);
       if (moved !== null && moved !== undefined) state.setFile(inFolder, moved);
-      const text = state.files.text(file);
-      if (text !== null) state.files.setText(inFolder, text);
+      addText(inFolder, state.files.text(file), false);
+    }
+    const isRecursive = /^(?:mv|ln)$/.test(copy.baseName) || (copy.baseName !== 'install' && operands.some((text) => /^(?:-[A-Za-z]*[rRa][A-Za-z]*|--(?:recursive|archive))$/.test(text)));
+    for (const file of files.slice(0, -1)) {
+      if (file === '' || (!isRecursive && !/[*?[]/.test(file))) continue;
+      // A folder that is there already gets the copied one inside.
+      for (const { use: held, text, named, inside } of state.files.below(file, files.at(-1), isRecursive, context)) {
+        for (const pieces of [named, inside]) {
+          if (pieces.length === 0) continue;
+          const target = `${files.at(-1)}/${pieces.join('/')}`;
+          if (held !== null && held !== undefined) state.setFile(target, held);
+          addText(target, text, false);
+        }
+      }
     }
     return;
   }
@@ -4682,10 +4848,7 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
   const copies = candidate.baseName === 'cat' && catCopiesStdin(words, candidate.effectiveIndex);
   const fromFiles = fileInputUse(command, words, preCommandState, context);
   const joinsFiles = candidate.baseName === 'cat' && !copies;
-  // `cat a.sh > b.sh` copies a script that this one wrote.
-  const [single, ...others] = joinsFiles ? words.slice(candidate.effectiveIndex + 1) : [];
-  const copiedText = single !== undefined && others.length === 0 ? state.files.text(fileKey(single)) : null;
-  if (joinsFiles && fromFiles === null && copiedText === null) return;
+  if (joinsFiles && fromFiles === null && copied.length === 0) return;
   const edits = candidate.baseName === 'sed' ? sedOutput(words.slice(candidate.effectiveIndex + 1)) : null;
   const targets = edits !== null && edits.files !== null ? edits.files.map((word) => ({ text: fileKey(word), append: true, force: false })) : candidate.baseName === 'tee' ? [...stdoutTargets, ...teeTargets(words, candidate.effectiveIndex).flatMap((target) => outputTargets(target, null, openFiles, context) ?? [])] : stdoutTargets;
   if (targets.length === 0) return;
@@ -4694,7 +4857,10 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
   const printsArguments = ARGUMENT_COPIES.has(candidate.baseName);
   let outputUse = strongerUse(joinsFiles ? null : inputUse, fromFiles);
   let fixedOutput = false;
-  if (edits !== null) outputUse = strongerUse(edits.files === null ? outputUse : null, strongestUse(edits.parts, preCommandState, context, 0).found);
+  if (edits !== null) {
+    outputUse = strongerUse(edits.files === null ? outputUse : null, strongestUse(edits.parts, preCommandState, context, 0).found);
+    for (const program of edits.programs) outputUse = strongerUse(outputUse, preCommandState.getFile?.(program) ?? null);
+  }
   if (printsArguments) {
     const args = words.slice(candidate.effectiveIndex + 1);
     const texts = args.map(staticWordText);
@@ -4712,7 +4878,7 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
   for (const { text, append, force } of targets) {
     const replaces = !redefined && (copies || printsArguments) && identityCertain === true && command.executionCertain === true && !append && (force || !noclobber);
     // A write that may not happen leaves the text from before, so both count.
-    if (copiedText !== null && !append) state.files.setText(text, copiedText);
+    if (copied.length > 0) state.files.setText(text, joinedText(copied, state.files.text(text)));
     else if (fixedText !== null) {
       const before = state.files.text(text);
       state.files.setText(text, { ...fixedText, before, expands: before?.expands === true || /[$`]/.test(fixedText.text) });
@@ -5102,9 +5268,7 @@ function analyzeWrittenScript(words, commandIndex, file, state, events, context)
   const last = writtenScripts === null ? null : state.files.text(file.name);
   if (last === null || !last.expands) return;
   const { budget, seen } = writtenScripts;
-  const pieces = [];
-  for (let piece = last; piece !== null && spendBudget(budget); piece = piece.before) pieces.push(piece);
-  pieces.reverse();
+  const pieces = textPieces(last, budget);
   const code = pieces.map(({ text }) => text).join('');
   const program = commandBaseName(staticWordText(words[commandIndex]));
   const shell = file.direct ? commandBaseName(SHEBANG_RE.exec(code)?.[1] ?? 'bash') : POSIX_SHELLS.has(program) ? program : null;
@@ -5496,7 +5660,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const stdinInputUse = inputAtFd(stdinFd, stdinFdUnknown);
     context.fdInputs = fdInputs;
     context.stdinInputUse = stdinInputUse;
-    noteFileWrite(command, words, stdinInputUse, stdoutTargets, commandOutputs, noclobber, preCommandState, state, context);
+    const copiedText = copiedTexts(command, words, state, context);
+    noteFileWrite(command, words, stdinInputUse, stdoutTargets, commandOutputs, noclobber, preCommandState, state, context, copiedText);
+    // The next command of the pipe gets this text.
+    context.pipedTexts = command.pipesToNext === true ? [...copiedText, ...printedText(command, words, context)] : [];
 
     // What this command does with the input it gets: a program that is not
     // known to read it as data is reported, as it can run the text.

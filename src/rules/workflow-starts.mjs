@@ -346,10 +346,13 @@ function startByAction(call, file) {
 
 const RUNS_FILES_RE = /\b(?:python[\d.]{0,8}|node|deno|bun|tsx|ruby|perl|php|(?:ba|z|k)?sh|source|exec|run:?|in|xargs|parallel)\s|(?:^|[;&|])[ \t]*(?:\.\/)?(?:[\w.-]+\/)?$/;
 
-/** True when a program or a loop takes files of a vendor folder by a wildcard, as in `python3 vendor/*.py`, or `find vendor`. */
+/** True when a program or a loop takes files of a vendor folder by a wildcard, as in `python3 vendor/*.py`, `find vendor` or `cd vendor`. */
 function runsVendorFiles(text) {
   for (const { index } of text.matchAll(/\bvendor\/[^\s"'`;|&]{0,200}[*?[{]/g)) if (RUNS_FILES_RE.test(lineBefore(text, index, 200))) return true;
-  return text.includes('vendor') && text.split('\n').some((line) => /\bfind\s.*\bvendor\b/.test(line));
+  return text.includes('vendor') && text.split('\n').some((line) => {
+    const start = line.search(/\b(?:(?:find|ls|cd|pushd)\s|working-directory:)/);
+    return start !== -1 && /\bvendor\b/.test(line.slice(start));
+  });
 }
 
 /** A copied library in a vendor folder can offer to start a workflow. Only a file that something names is run. */

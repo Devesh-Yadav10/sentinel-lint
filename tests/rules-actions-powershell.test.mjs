@@ -274,6 +274,22 @@ test('PowerShell: what is left over goes to the parameter for the rest', () => {
   reports('dangerous-consumer', [`function Exec($Exe, ${rest}$A, ${rest}$B) { iex $Exe }\nExec git $env:B`, 'function Exec($Exe, [Parameter(ValueFromRemainingArguments = $false)]$A) { iex $Exe }\nExec git $env:B']);
 });
 
+test('PowerShell: a table behind @ gives each value to the parameter with its name', () => {
+  // PowerShell 7.6 and Windows PowerShell 5.1 agree on all of these.
+  const native = 'function Invoke-Native($Exe, $Arguments) { & $Exe $Arguments }\n';
+  const run = 'function F([string]$Exe, $Name) { iex $Exe }\n';
+  accepts([
+    `${native}$p = @{ Exe = 'git'; Arguments = $env:B }\nInvoke-Native @p`, `${native}$p = @{\n  Exe = 'git'\n  "arguments" = "v $env:B"\n}\nInvoke-Native @p`, `${run}$p = @{ Name = $env:B }\nF @p 'npm ci'`, `${run}$p = @{ Exe = 'npm ci' }\nF @p $env:B`,
+    `${run}$p = @{ Other = $env:B }\nF @p 'npm ci'`, `${run}$p = @{ Name = $env:B }\nif ($x) { F @p }`, `${run}$p = @{ na = $env:B; exe = 'x' }\nF @p`,
+  ]);
+  reports('dangerous-consumer', [
+    `${run}$p = @{ Exe = $env:B; Name = 'x' }\nF @p`, `${run}$p = @{ 'e' = "x $env:B" }\nF @p`, `${run}$p = @{ Name = 'x' }\nF @p $env:B`,
+    // The table can change before the call, also under another name.
+    `${run}$p = @{ Name = $env:B }\n$p.Exe = $env:B\nF @p`, `${run}$p = @{ Name = 'x' }\n$q = $p; $q.Exe = $env:B\n$p.Name = $env:B\nF @p`, `${run}$p = @{ Name = $env:B }\n$p += @{ Exe = $env:B }\nF @p`, `${run}$p = @{ Exe = 'x' }\n$p.Remove('Exe')\nF @p $env:B`,
+    `${run}$p = @{ $key = $env:B }\nF @p`, `${run}$p = @{ Name = $env:B }\nif ($x) { $p = @{ Exe = $env:B } }\nF @p`,
+  ]);
+});
+
 test('PowerShell: the options of a job stand in any order and can hold their value', () => {
   const RUN = '{ param($c) Invoke-Expression $c }';
   reports('dangerous-consumer', [

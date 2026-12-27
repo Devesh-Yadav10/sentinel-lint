@@ -281,9 +281,10 @@ untrusted text and is exported, as every `env` name is. A file that `.` or
 a fixed format of `%s` and `%b` counts as well.
 
 A file that gets the text of such a file is followed too, as with `cp`, `mv`, `cat`,
-`sed`, `head` or `grep`. After `cp f.sh dir/` the copy is `dir/f.sh`. `cp -r`, `cp -t`
-and a `*` in the name are not followed. A value that `sed` puts into a script counts
-as well, as in `sed -i "s|VERSION|$NAME|" deploy.sh; ./deploy.sh`. Programs that only
+`sed`, `head` or `grep`. After `cp f.sh dir/` the copy is `dir/f.sh`. `cp -r`, `mv` and
+`rsync -a` bring the files of a folder along, and a `*` in the name stands for every
+file that the script wrote there. A value that `sed` puts into a script counts as
+well, as in `sed -i "s|VERSION|$NAME|" deploy.sh; ./deploy.sh`. Programs that only
 start another one do not hide it: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and
 `find -exec`. The files that `xargs` or `find` put in place of `{}` are not known.
 
@@ -331,9 +332,11 @@ Copies are followed through assignments, strings, `+`, `-f`, `-replace`,
 and functions of the same script. Each parameter gets its own argument, by name, alias
 or position. An option that a simple function does not know goes to `$args` with
 the argument behind it. A parameter with `ValueFromRemainingArguments` gets what is
-left over. When it is not clear which parameter gets what, as with
-`@splat` arguments, every parameter gets all of them. A function that is defined
-more than once can run with any of its definitions. The arguments of `Start-Job`
+left over. `Func @table` gives the values of `$table = @{ Name = $env:NAME }` to the
+parameters with these names, unless other code uses the table before. When it is not
+clear which parameter gets what, as with a list behind `@`, every parameter gets all of
+them. A function that is defined more than once can run with any of its definitions.
+The arguments of `Start-Job`
 and `Invoke-Command` go to their script block, also as `-ArgumentList:$env:NAME`. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
 `Write-Output $env:NAME` and
 `git checkout $env:NAME` are accepted, because PowerShell does not split a value
@@ -361,10 +364,14 @@ including settings inherited from job or workflow defaults. Percent expansion
 puts the value in the line before cmd reads its syntax. The rule reports
 `%NAME%` inside double quotes, in blocks, in tests, and in assignments, also
 with substring or replacement modifiers. `"%NAME:"=%"` is accepted for `echo`,
-`set`, `if`, `git`, `gh` and `curl`, because no quote is left that could end the
-quoted text, and so is `"%COPY%"` after `set "COPY=%NAME:"=%"`. In a pipe, in
-`cmd /c` and after `setlocal EnableDelayedExpansion` that does not help. A plain
-`%%NAME%%` and `call echo %%NAME%%` are quiet, while `call cmd /c echo %%NAME%%`
+`set`, `if`, `curl` and common `git` and `gh` commands, because no quote is left that
+could end the quoted text, and so is `"%COPY%"` after `set "COPY=%NAME:"=%"`. In a
+pipe, in `cmd /c`, in a block `( )` and after `setlocal EnableDelayedExpansion` that does
+not help (in a block a line break in the value ends the line), and
+neither does it when the text goes to a file, which another shell can run. Only
+`GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_STEP_SUMMARY` are known as files with data. A
+plain `%%NAME%%` is quiet, and so is `call echo %%NAME%%` with the same exception for
+files, while `call cmd /c echo %%NAME%%`
 and a block in a pipe, as in `(echo %%NAME%%) | tool`, are read again. Labels and
 remarks are skipped. A caret at the end of a remark does not join the next line.
 

@@ -13,11 +13,13 @@ const SEPARATORS = new Set(['\n', '&', '&&', '|', '||']);
 
 // cmd runs these itself. In a pipe it starts another cmd for them, which reads their text again.
 const INTERNAL = /^(?:assoc|break|cd|chdir|cls|color|copy|date|del|dir|echo|erase|exit|ftype|md|mkdir|mklink|move|path|pause|popd|prompt|pushd|rd|ren|rename|rmdir|set|setlocal|endlocal|shift|time|title|type|ver|verify|vol)(?![\w-])/;
-// Commands that only take their words as text. A copy through a pipe or another cmd is read again.
-const TEXT_COMMANDS = /^(?:if|git|gh|curl)(?:\.exe)?$/;
+// Files of the runner that no shell runs.
+const DATA_FILES = /^GITHUB_(?:ENV|OUTPUT|STEP_SUMMARY)$/i;
+// These subcommands only take their words as text. `git rebase -x` and `gh alias` run them.
+const TEXT_SUBCOMMANDS = { git: /^(?:add|branch|checkout|commit|diff|fetch|log|merge|notes|pull|push|show|switch|tag)$/, gh: /^(?:api|issue|label|pr|release|repo|run|workflow)$/ };
+const RUNS_TEXT_OPTION = /^"?-+(?:x|exec|upload-pack|receive-pack|ext-diff)\b/i;
 // REM takes its first word alone and then the rest of the line, with a caret at the end. `=` divides words too.
 const REMARK_RE = /[ \t@]*rem[ \t,;=]+[^\s,;=&|<>^]+[ \t,;=]/iy;
-const SCRIPT_FILE_RE = /\.(?:bat|cmd)\b/i;
 const LINUX_PREFIXES = /^(?:sudo|env|wsl|nohup)$/;
 
 /**
@@ -160,6 +162,9 @@ const commandWord = (word) => word.replace(/^@+/, '').toLowerCase();
 const redirection = (token) => /^[<>]/.test(token?.op ?? '');
 const boundary = (token) => token === undefined || SEPARATORS.has(token.op) || token.op === ')';
 
+/** The word with the file that `>` writes to, or null for input, `>&2` and `>nul`. */
+const isOutput = ({ op }, word) => (op.startsWith('<') || op.endsWith('&') || /^"?nul"?$/i.test(word.text) ? null : word);
+
 function ifBody(tokens, i) {
   if (/^\/i$/i.test(tokens[i]?.text)) i += 1;
   if (/^not$/i.test(tokens[i]?.text)) i += 1;
@@ -197,7 +202,7 @@ function commands(tokens, note) {
     pipe = false;
     blockRedirect = false;
   };
-  const push = (words, name, extra = {}) => unit.push({ words, name, conditional: conditional || owned || (blocks.at(-1) ?? false), ...extra });
+  const push = (words, name, extra = {}) => unit.push({ words, name, conditional: conditional || owned || (blocks.at(-1) ?? false), isInBlock: blocks.length > 0, ...extra });
   for (let i = 0; i < tokens.length;) {
     const token = tokens[i];
     if (SEPARATORS.has(token.op)) {
@@ -228,6 +233,13 @@ function commands(tokens, note) {
       owned = outer.pop() ?? false;
       // Another cmd runs a block of a pipe and reads its text again.
       const block = blockStarts.pop();
+      const written = [];
+      for (let at = i + 1; redirection(tokens[at]) || (/^\d$/.test(tokens[at]?.text) && redirection(tokens[at + 1])); at += 2) {
+        if (!redirection(tokens[at])) at += 1;
+        if (!boundary(tokens[at + 1])) written.push(isOutput(tokens[at], tokens[at + 1]));
+      }
+      // What the block prints goes there as well.
+      if (block !== undefined && written.length > 0) for (const command of unit.slice(block.from)) command.around = [...command.around ?? [], ...written.filter((target) => target !== null)];
       if (block !== undefined && (block.piped || tokens[i + 1]?.op === '|')) for (const command of unit.slice(block.from)) command.isReadAgain = true;
       if (redirection(tokens[i + 1])) blockRedirect = true;
       i += 1;
@@ -300,12 +312,17 @@ function commands(tokens, note) {
     const start = i;
     const words = [];
     const redirects = [];
+    const outputs = [];
     // An opening parenthesis in an ordinary argument is literal.
     while (i < tokens.length && !SEPARATORS.has(tokens[i].op) && !(blocks.length && tokens[i].op === ')')) {
       if (inlineIf && /^else$/i.test(tokens[i].text) && i > start) break;
       if (redirection(tokens[i])) {
         i += 1;
-        if (!boundary(tokens[i])) redirects.push(tokens[i++]);
+        if (!boundary(tokens[i])) {
+          const target = isOutput(tokens[i - 1], tokens[i]);
+          if (target !== null) outputs.push(target);
+          redirects.push(tokens[i++]);
+        }
       } else if (/^\d$/.test(tokens[i].text) && redirection(tokens[i + 1]) && tokens[i].ends[0] === tokens[i + 1].offsets[0]) {
         // The number of a handle, as in `2>nul`.
         i += 1;
@@ -314,11 +331,19 @@ function commands(tokens, note) {
       }
     }
     const piped = tokens[start - 1]?.op === '|' || tokens[i]?.op === '|';
-    push(words, commandWord(words[0]?.text ?? ''), { redirects, piped });
+    push(words, commandWord(words[0]?.text ?? ''), { redirects, outputs, piped });
   }
   if (blocks.length) note('unread', 'a cmd command block never closes');
   flush();
   return result;
+}
+
+/** True for a command that takes all its words as text. A pipe or another cmd reads a copy of them again. */
+function takesText(words, name) {
+  if (/^(?:if|echo|set|title)(?![\w-])/.test(name)) return true;
+  const program = name.replace(/\.exe$/, '');
+  if (words.some(({ text }) => RUNS_TEXT_OPTION.test(text))) return false;
+  return program === 'curl' || (Object.hasOwn(TEXT_SUBCOMMANDS, program) && TEXT_SUBCOMMANDS[program].test(words[1]?.text ?? ''));
 }
 
 function joined(words) {
@@ -442,6 +467,7 @@ export function startsWithDelayedExpansion(shell) {
 }
 
 export function analyzeCmdTaint(script, initialTaint, options = {}) {
+  const opensBlock = /\^\r?\n[ \t@]*\(/.test(script);
   const diagnostics = [];
   const codes = new Set();
   const note = (type, message) => {
@@ -459,6 +485,9 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
     const target = joined(words).text.toLowerCase();
     return /^@*goto(?![\w-])/.test(target) ? !/^@*goto\s*:eof\b/.test(target) : name.startsWith('call:') || (name === 'call' && words[1]?.text.startsWith(':'));
   }));
+
+  // `call :label > file` writes what the lines behind the label print.
+  const callsWithOutput = units.some((unit) => unit.commands.some(({ name, words, outputs, around }) => (name === 'call' || name.startsWith('call:')) && (outputs?.length > 0 || around?.length > 0) && joined(words).text.includes(':')));
 
   const env = new Map();
   for (const { name, sourceEnv } of initialTaint) env.set(name.toLowerCase(), [{ sourceEnv, copied: false, copyName: null, copyStart: null, copyEnd: null }]);
@@ -525,16 +554,25 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
     const isComspec = (word) => word !== undefined && /^@*"?\x00"?$/i.test(word.text) &&
       refs.get(word.offsets[word.text.indexOf(REF)])?.name.toLowerCase() === 'comspec';
 
-    for (const { words, name, conditional, commandSet, redirects = [], piped = false, isReadAgain = false } of unit.commands) {
+    for (const { words, name, conditional, commandSet, redirects = [], outputs = [], around = [], piped = false, isInBlock = false, isReadAgain = false } of unit.commands) {
       report(percentUses(redirects, true), 'percent-expansion', 'cmd');
       if (words.length === 0) continue;
       const fixedPath = !conditional && !unit.pipe && !unit.blockRedirect && !jumps && !uncertainScope && redirects.length === 0;
       const uses = percentUses(words, true);
       const raw = commandWord(words[0].text);
-      const writesScript = redirects.some((word) => SCRIPT_FILE_RE.test(word.text));
-      const takesText = !unit.pipe && !writesScript && (INTERNAL.test(raw) || TEXT_COMMANDS.test(raw));
+      // Another shell can run the file, and there quotes do not keep the text apart.
+      const isData = !unit.pipe && !callsWithOutput && [...outputs, ...around].every((word) => {
+        const reference = /^"?\x00"?$/.test(word.text) ? refs.get(word.offsets[word.text.indexOf(REF)]) : undefined;
+        return DATA_FILES.test(reference?.name ?? '');
+      });
+      // In a block a line break in the value ends the line, also in quotes. Outside it drops the rest of
+      // the line, also a caret at its end, so that a `(` on the next line opens a block.
+      // `set "%NAME:"=%=x"` can write any variable, also PATH.
+      const assignment = raw === 'set' ? joined(words) : null;
+      const equals = assignment?.text.indexOf('=') ?? 0;
+      const valueFrom = assignment === null ? -1 : equals === -1 ? Infinity : assignment.offsets[equals];
       const isQuoteless = ({ value, ...reference }) => reference.stripsQuotes || (value.quoteless === true && !reference.addsQuotes);
-      report(takesText ? uses.filter((use) => use.isQuoted !== true || !isQuoteless(use)) : uses, 'percent-expansion', 'cmd');
+      report(isData && !isInBlock && !opensBlock && takesText(words, raw) ? uses.filter((use) => use.isQuoted !== true || use.start < valueFrom || !isQuoteless(use)) : uses, 'percent-expansion', 'cmd');
       if ((raw === 'call' || raw.startsWith('call:')) && !words.slice(1).some((word) => word.text === '/?')) {
         // CALL repeats percent expansion on its arguments, including another CALL.
         let args = joined(words.slice(1));
@@ -545,7 +583,7 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
           }
           const expanded = reparse([args], true);
           // `call echo %%NAME%%` prints the value, but not behind or in front of a pipe.
-          const prints = !unit.pipe && !writesScript && /^(?:echo|title)(?![\w-])/i.test(expanded.text);
+          const prints = isData && /^(?:echo|title)(?![\w-])/i.test(expanded.text);
           if (!prints) report(percentUses([expanded], false), 'percent-expansion', 'call');
           const next = /^call[ \t]+/i.exec(expanded.text);
           if (!next) break;
@@ -628,8 +666,8 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
           const { value } = use;
           copied.push({
             sourceEnv: value.sourceEnv,
-            // With late expansion the text can bring quotes of its own.
-            quoteless: !delayed && use.isQuoted === true && isQuoteless(use),
+            // With late expansion the text can bring quotes of its own, and `set X="..."` keeps the ones around it.
+            quoteless: !delayed && !isInBlock && !opensBlock && /^"[^"]*"$/.test(assignment.text) && use.isQuoted === true && isQuoteless(use),
             copied: true,
             copyName,
             copyStart: words[0].offsets[0],

@@ -7,12 +7,13 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Fixed
 
 - `actions/expression-dataflow` follows a script file through a copy with `cat`, `sed`, `head`, `tail`, `sort`, `grep` or `install -m 444`, and through `cp`, `mv` or `install` into a folder, as in `cat a.txt > f.sh; bash f.sh` or `cp f.sh dir/; bash dir/f.sh`.
+- `actions/expression-dataflow` follows the files of a folder through `cp -r`, `cp -a`, `rsync -a` and `mv`, and a name with a star, as in `cp scripts/*.sh out/; bash out/f.sh`.
 - `actions/expression-dataflow` follows a value that `sed` puts into a script file, as in `sed -i "s|VERSION|$NAME|" deploy.sh; ./deploy.sh`.
 - `actions/expression-dataflow` looks behind programs that only start another one: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and `find -exec`, as in `timeout 5 bash -c "tool $NAME"` or `timeout 5 ./f.sh`.
 - `actions/expression-dataflow` reads the text that `printf` writes to a script file with a fixed format, as in `printf 'eval %s\n' '$NAME' > f.sh`.
 - `actions/expression-dataflow` no longer reports a script file that is emptied under a name from a variable, as in `: > "$file"`.
-- In cmd steps a caret at the end of a remark does not hide the next line, a block in a pipe is read again, as in `(echo %%NAME%%) | tool`, and a command behind `2>nul` is seen. `"%NAME:"=%"` and `call echo %%NAME%%` are accepted where cmd only prints or stores the value.
-- In PowerShell steps a parameter with `ValueFromRemainingArguments` gets only what the other parameters leave, so `Exec git tag $env:NAME` is accepted for a wrapper that runs `& $Exe @Rest`. `-Name -- $env:NAME` is followed.
+- In cmd steps a caret at the end of a remark does not hide the next line, a block in a pipe is read again, as in `(echo %%NAME%%) | tool`, and a command behind `2>nul` is seen. `"%NAME:"=%"` and `call echo %%NAME%%` are accepted where cmd only prints or stores the value outside a block `( )` and nothing writes it to a file, other than `GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_STEP_SUMMARY`.
+- In PowerShell steps a parameter with `ValueFromRemainingArguments` gets only what the other parameters leave, so `Exec git tag $env:NAME` is accepted for a wrapper that runs `& $Exe @Rest`. `-Name -- $env:NAME` is followed. The values of `$table = @{ ... }` in `Func @table` go to the parameters with these names.
 
 ## [0.15.0] - 2026-12-27
 
