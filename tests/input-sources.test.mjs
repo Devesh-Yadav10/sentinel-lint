@@ -79,7 +79,7 @@ test('env and matrix values keep the source of their text', async (t) => {
 test('the calls in the repository decide about the input of an action or a reusable workflow', async (t) => {
   const quiet = await only(t, { [ACTION]: SAY, [`${FLOW}a.yml`]: flow('  pull_request:', uses('./.github/actions/say', 'fixed'), uses('./.github/actions/say', '${{ github.sha }}')) });
   assert.equal(quiet.severity, 'warning');
-  assert.match(quiet.note, /^No call in this repository/);
+  assert.match(quiet.note, /^No outside contributor can write/);
 
   for (const target of ['./.github/actions/say', './checkout/.github/actions/say/', 'owner/repo/.github/actions/say@main']) {
     const loud = await only(t, { [ACTION]: SAY, [`${FLOW}a.yml`]: flow('  pull_request:', uses('./.github/actions/say', 'fixed'), uses(target, TITLE)) });
@@ -111,6 +111,78 @@ test('text is followed through several calls, defaults and circles', async (t) =
   const round = (own, other) => callable(echo('${{ inputs.text }}')) + `  b:\n    uses: ./.github/workflows/${other}.yml\n    with:\n      text: \${{ inputs.text }}\n`;
   const circle = byRule(await scanTree(t, { [`${FLOW}a.yml`]: round('a', 'b'), [`${FLOW}b.yml`]: round('b', 'a') }), SCRIPT);
   assert.deepEqual(circle.map((finding) => finding.severity), ['warning', 'warning']);
+});
+
+test('text that is not followed keeps the severity, and the note names the call', async (t) => {
+  // One job that calls the action, with what it needs around the step.
+  const job = (value, { on = 'pull_request', env = '', before = '', matrix = '' } = {}) => ({
+    [ACTION]: SAY,
+    [`${FLOW}a.yml`]: `on: ${on}\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n${matrix}${env}    steps:\n${before}${uses('./.github/actions/say', value)}`,
+  });
+  const jobEnv = '    env:\n      A: fixed\n';
+  const write = '      - run: echo "B=1" >> "$GITHUB_ENV"\n';
+  const axis = (value) => `    strategy:\n      matrix:\n        x: ${value}\n        y: [1, 2]\n`;
+  const unknown = [
+    ['${{ steps.meta.outputs.title }}'],
+    ['v-${{ needs.b.outputs.title }}'],
+    ['${{ github.sha }}-${{ steps.meta.outputs.title }}'],
+    ["${{ github.ref_name || steps.meta.outputs.title }}"],
+    ['${{ fromJSON(steps.meta.outputs.json).title }}'],
+    ['${{ toJSON(steps) }}'],
+    ['${{ secrets[steps.meta.outputs.name] }}'],
+    ['${{ github.event.label.name }}'],
+    ['${{ github.event.release.name }}'],
+    ['${{ env.B }}'],
+    ['${{ env.A }}', { env: jobEnv, before: write }],
+    ['${{ toJSON(env) }}', { env: jobEnv }],
+    ['${{ env.A }}', { env: '    env:\n      A: ${{ needs.b.outputs.title }}\n' }],
+    ['${{ matrix.x }}', { matrix: axis('${{ fromJSON(needs.b.outputs.list) }}') }],
+    ['${{ matrix.x.name }}', { matrix: axis("[{ name: '${{ needs.b.outputs.title }}' }]") }],
+    ['${{ matrix.y }}', { matrix: '    strategy:\n      matrix: ${{ fromJSON(needs.b.outputs.list) }}\n' }],
+    ['${{ matrix.y }}', { matrix: `${axis('[1]')}        include: \${{ fromJSON(needs.b.outputs.list) }}\n` }],
+  ];
+  for (const [value, around] of unknown) {
+    const found = await only(t, job(value, around));
+    assert.equal(found.severity, 'critical', value);
+    assert.match(found.note, /^Not known who writes this input: \.github\/workflows\/a\.yml:\d+ passes "\$\{\{ /, value);
+    assert.equal(found.related[0].kind, 'actions/input-source');
+  }
+  const fixed = [
+    ['fixed'], ['${{ github.sha }}'], ['${{ github.run_id }}-${{ github.repository }}'], ['${{ github.ref_name }}'], ['${{ github.actor }}'],
+    ['${{ github.event.pull_request.number }}'], ['${{ github.event.pull_request.base.ref }}'], ['${{ github.event.pull_request.head.sha }}'],
+    ['${{ secrets.A }}'], ['${{ vars.A }}'], ['${{ runner.temp }}/x'], ['${{ steps.meta.outcome }}'], ['${{ needs.b.result }}'],
+    ["${{ steps.meta.outputs.title == 'x' && 'a' || 'b' }}"], ["${{ contains(steps.meta.outputs.title, 'x') }}"], ["${{ hashFiles('a') }}"],
+    ['${{ env.A }}', { env: jobEnv }],
+    ['${{ matrix.y }}', { matrix: axis('${{ fromJSON(needs.b.outputs.list) }}') }],
+    ["${{ matrix.x }}", { matrix: axis('${{ fromJSON(\'["a","b"]\') }}') }],
+  ];
+  for (const [value, around] of fixed) assert.equal((await only(t, job(value, around))).severity, 'warning', value);
+});
+
+test('outside text is named before text that is not followed', async (t) => {
+  for (const order of [[TITLE, '${{ steps.a.outputs.b }}'], ['${{ steps.a.outputs.b }}', TITLE]]) {
+    const found = await only(t, { [ACTION]: SAY, [`${FLOW}a.yml`]: flow('  pull_request:', ...order.map((value) => uses('./.github/actions/say', value))) });
+    assert.equal(found.severity, 'critical');
+    assert.match(found.note, /^Outside contributors can reach this input/);
+  }
+});
+
+test('a script that prints more than its input is only a warning when the rest is known', async (t) => {
+  const on = '  workflow_dispatch:';
+  const severity = async (expression, before = '') => (await only(t, { [`${FLOW}a.yml`]: flow(on, before, echo(`\${{ ${expression} }}`)) })).severity;
+  assert.equal(await severity('inputs.text || github.event.release.tag_name'), 'warning');
+  assert.equal(await severity('inputs.text || github.ref_name'), 'warning');
+  assert.equal(await severity('inputs.text || steps.a.outputs.b'), 'critical');
+  assert.equal(await severity("format('{0}{1}', inputs.text, env.B)"), 'critical');
+
+  // GITHUB_ENV replaces a variable of the job, in that job only. The env of a step comes last.
+  const two = (step) => `on:\n  workflow_dispatch:\npermissions: {}\nenv:\n  T: \${{ inputs.text }}\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: echo "T=\$X" >> "$GITHUB_ENV"\n${step}  b:\n    runs-on: x\n    steps:\n      - run: echo "\${{ env.T }}"\n`;
+  assert.equal((await only(t, { [`${FLOW}a.yml`]: two('') })).severity, 'warning');
+  const both = byRule(await scanTree(t, { [`${FLOW}a.yml`]: two('      - run: echo "${{ env.T }}"\n') }), SCRIPT);
+  assert.deepEqual(both.map((finding) => finding.severity), ['critical', 'warning']);
+  assert.match(both[0].note, /^Not known who writes this text/);
+  const own = await only(t, { [`${FLOW}a.yml`]: two('').replace('  b:\n', '  b:\n    if: false\n').replace('echo "${{ env.T }}"', 'echo ok') + '      - env:\n          T: ${{ inputs.text }}\n        run: echo "${{ env.T }}"\n      - run: echo A=1 >> $GITHUB_ENV\n' });
+  assert.equal(own.severity, 'warning');
 });
 
 test('an input keeps its severity when the callers are not known', async (t) => {

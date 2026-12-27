@@ -9,7 +9,7 @@
  */
 
 import { noteLimit } from '../limits.mjs';
-import { EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, withMatrixScope } from './expressions.mjs';
+import { EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, withEnvWrites, withMatrixScope } from './expressions.mjs';
 import { MAX_YAML_DEPTH, lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 export const MAX_WORKFLOW_LINES = 200000;
@@ -154,6 +154,19 @@ function readRun(yaml, entry) {
       return source.segments;
     },
   };
+}
+
+const ENV_WRITE_RE = /GITHUB_ENV|github\s*(?:\.|\[\s*')\s*env\b|exportVariable/i;
+
+/** True when a script of this job names the file that sets variables for its later steps. */
+function hasEnvWrites(job) {
+  return mapEntries(job, 'steps').some((steps) => (resolveNode(steps.value)?.items ?? []).some((item) =>
+    [...mapEntries(item, 'run'), ...mapEntries(item, 'with').flatMap((entry) => mapEntries(entry.value, 'script'))].some((entry) => {
+      const node = scalarNode(entry.value);
+      if (node === null) return false;
+      node.writesEnv ??= ENV_WRITE_RE.test(node.value);
+      return node.writesEnv;
+    })));
 }
 
 function hasDuplicates(values) {
@@ -460,39 +473,68 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     return taint;
   }
 
+  // Scalars with text from a step output or another place that is not followed.
+  const unknownNodes = new Map();
+  function hasUnknownText(node, depth = 0) {
+    const value = resolveNode(node);
+    if (value === null) return false;
+    if (unknownNodes.has(value)) return unknownNodes.get(value);
+    let found = depth >= MAX_YAML_DEPTH;
+    if (value.kind === 'scalar') found ||= findExpressions(value.value).some((expression) => describeExpression(expression.text).unknown);
+    else if (!found) found = (value.items ?? value.entries.map((entry) => entry.value)).some((child) => hasUnknownText(child, depth + 1));
+    unknownNodes.set(value, found);
+    return found;
+  }
+
   function readMatrixScope(parent, job) {
     const keys = new Map();
+    const unknown = new Set();
+    let allUnknown = false;
+    const finish = () => withMatrixScope(parent, keys, allUnknown || [...unknown]);
     for (const strategy of mapEntries(job, 'strategy')) {
+      if (resolveNode(strategy.value)?.kind !== 'map') allUnknown = true;
       for (const matrix of mapEntries(strategy.value, 'matrix')) {
         const values = resolveNode(matrix.value);
-        if (values?.kind !== 'map') continue;
+        if (values?.kind !== 'map') {
+          // One expression makes the whole matrix.
+          allUnknown = true;
+          continue;
+        }
         charge(values, ofEntries);
-        if (overBudget()) return withMatrixScope(parent, keys);
+        if (overBudget()) return finish();
         for (const entry of values.entries) {
           const name = lowerText(scalarNode(entry.key));
           if (name === 'exclude') continue;
           if (name !== 'include') {
+            if (hasUnknownText(entry.value)) unknown.add(name);
             // An axis list contains alternatives, while a list inside an item retains its indices.
             const taint = matrixValue(entry.value);
             addMatrixKey(keys, name, taint?.anyItem ?? taint);
             continue;
           }
           const include = resolveNode(entry.value);
-          if (include?.kind !== 'seq') continue;
+          if (include?.kind !== 'seq') {
+            allUnknown = true;
+            continue;
+          }
           charge(include, ofEntries);
           for (const item of include.items) {
             const extra = resolveNode(item);
-            if (extra?.kind !== 'map') continue;
+            if (extra?.kind !== 'map') {
+              allUnknown = true;
+              continue;
+            }
             charge(extra, ofEntries);
-            if (overBudget()) return withMatrixScope(parent, keys);
+            if (overBudget()) return finish();
             for (const pair of extra.entries) {
+              if (hasUnknownText(pair.value)) unknown.add(lowerText(scalarNode(pair.key)));
               addMatrixKey(keys, lowerText(scalarNode(pair.key)), matrixValue(pair.value));
             }
           }
         }
       }
     }
-    return withMatrixScope(parent, keys);
+    return finish();
   }
 
   const steps = [];
@@ -567,13 +609,14 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
         if (called !== null) {
           calls.push({ uses: called.trim(), with: mapEntries(job.value, 'with').flatMap((entry) => readNamedValues(yaml, entry.value)), scope: jobScope });
         }
+        const envScope = nestScope(jobScope, mapEntries(job.value, 'env').flatMap((entry) => readNamedValues(yaml, entry.value)));
         addSteps(mapEntries(job.value, 'steps'), {
           jobName,
           jobShell: readDefaultsShell(job.value),
           workflowShell,
           runsOn: readRunsOn(job.value),
           inContainer: mapEntries(job.value, 'container').length > 0,
-          scope: nestScope(jobScope, mapEntries(job.value, 'env').flatMap((entry) => readNamedValues(yaml, entry.value))),
+          scope: hasEnvWrites(job.value) ? withEnvWrites(envScope) : envScope,
         });
       }
     }

@@ -21,7 +21,8 @@ const MAX_SNIPPET = 70;
 const OUTSIDE_EVENTS = ['pull_request_target', 'issue_comment', 'issues', 'discussion', 'discussion_comment', 'workflow_run', 'pull_request', 'fork', 'gollum'];
 
 const BY_HAND_NOTE = 'Only someone with write access, who can run this workflow by hand, sets this input.';
-const CALLED_NOTE = 'No call in this repository is known to pass text from outside contributors to this input.';
+const CALLED_NOTE = 'No outside contributor can write what the calls in this repository pass to this input.';
+const MIXED_NOTE = 'Not known who writes this text: a part of it is a value that is not followed, such as a step output or a variable from GITHUB_ENV.';
 
 function shorten(text) {
   const line = text.replace(/\s+/g, ' ').trim();
@@ -40,8 +41,9 @@ function localTargets(uses, known) {
 
 /**
  * Follow text of outside contributors through every call in the repository.
- * `fed` has the inputs it can reach, with the place where it enters. An input
- * has null there when the callers of its file are not in this repository.
+ * `fed` has the inputs it can reach, with the place where it enters. The place
+ * has `known: false` when nobody can tell who writes the text there, and is null
+ * when the callers of the file are not in this repository.
  */
 function indexInputs(files) {
   const known = new Map();
@@ -60,7 +62,8 @@ function indexInputs(files) {
   const fed = new Map();
   const passedOn = new Map();
   const queue = [];
-  const entries = [];
+  const outside = [];
+  const unclear = [];
 
   function feed(target, name, evidence) {
     if (!fed.has(target)) fed.set(target, new Map());
@@ -82,9 +85,12 @@ function indexInputs(files) {
 
   function pass(file, target, value, scope) {
     for (const { text } of value.expressions) {
-      const { outsider, inputs } = describe(text, scope);
+      const { outsider, inputs, unknown } = describe(text, scope);
       const name = value.name.toLowerCase();
-      if (outsider) entries.push({ target, name, evidence: { file, line: value.line, column: value.column, text: shorten(text) } });
+      if (outsider || unknown) {
+        const evidence = { file, line: value.line, column: value.column, text: shorten(text), known: outsider };
+        (outsider ? outside : unclear).push({ target, name, evidence });
+      }
       if (inputs.length === 0) continue;
       if (!passedOn.has(file)) passedOn.set(file, new Map());
       const edges = passedOn.get(file);
@@ -117,7 +123,7 @@ function indexInputs(files) {
   }
   // Of several ways in, name one that an outside event starts by itself.
   const startsOutside = ({ evidence }) => OUTSIDE_EVENTS.some((name) => known.get(evidence.file).control.triggerNames.has(name));
-  for (const entry of [...entries.filter(startsOutside), ...entries.filter((candidate) => !startsOutside(candidate))]) {
+  for (const entry of [...outside.filter(startsOutside), ...outside.filter((candidate) => !startsOutside(candidate)), ...unclear]) {
     feed(entry.target, entry.name, entry.evidence);
     drain();
   }
@@ -146,14 +152,15 @@ function indexFor(files) {
 
 /**
  * Judge untrusted text by who can write it. The result is added to a finding:
- * `lesser` when it is only an input that no outside contributor is known to
- * reach, and a note about the way to the input when there is something to say.
+ * `lesser` when all of it is an input that no outside contributor can reach, and
+ * a note about the way to the input when there is something to say.
  *
  * @param {object} ctx Rule context.
- * @param {{outsider: boolean, inputs: string[]}} source From describeExpression or an env scope.
+ * @param {{outsider: boolean, inputs: string[], unknown: boolean}} source From describeExpression or an env scope.
  */
 export function judgeSource(ctx, source) {
   if (source.outsider !== false || source.inputs.length === 0) return {};
+  if (source.unknown !== false) return { note: MIXED_NOTE };
   const names = source.inputs.filter((name) => name !== EVENT_INPUT);
   const workflow = WORKFLOW_RE.test(ctx.path);
   const triggers = workflow ? readWorkflow(ctx.text).control.triggerNames : new Set();
@@ -167,10 +174,11 @@ export function judgeSource(ctx, source) {
   const reached = fed.get(ctx.path) ?? new Map();
   const found = names.filter((name) => reached.has(name)).map((name) => reached.get(name));
   if (found.length === 0) return { lesser: true, note: CALLED_NOTE };
-  const evidence = found.find((entry) => entry !== null);
+  const evidence = found.find((entry) => entry?.known === true) ?? found.find((entry) => entry !== null);
   if (evidence === undefined) return {};
+  const { file, line, column, text, known } = evidence;
   return {
-    note: `Outside contributors can reach this input: ${evidence.file}:${evidence.line} passes "\${{ ${evidence.text} }}".`,
-    related: [{ file: evidence.file, line: evidence.line, column: evidence.column, message: 'outside text enters an input here', kind: 'actions/input-source' }],
+    note: `${known ? 'Outside contributors can reach this input' : 'Not known who writes this input'}: ${file}:${line} passes "\${{ ${text} }}".`,
+    related: [{ file, line, column, message: known ? 'outside text enters an input here' : 'text of unknown origin enters an input here', kind: 'actions/input-source' }],
   };
 }

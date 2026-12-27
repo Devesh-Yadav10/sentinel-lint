@@ -18,28 +18,39 @@ the person who starts the workflow by hand, which takes write access, or by the
 workflow that calls it. `actions/script-injection`,
 `actions/github-script-injection`, `actions/env-file-injection` and
 `actions/expression-dataflow` therefore report a finding as a `warning` when the
-text in it only comes from inputs that no outside contributor is known to reach:
+text in it only comes from inputs that no outside contributor can write:
 
 - `inputs.NAME` in a workflow with `workflow_dispatch` and without
   `workflow_call`, and `github.event.inputs.NAME`
 - the input of a reusable workflow, or of an action below `.github`, that is
-  called in this repository, when none of the calls passes on outside text
+  called in this repository, when every call passes a value that is surely fixed
 
 The calls are followed through other reusable workflows and local actions, and a
-`default:` counts as well. When one of them does pass outside text, the finding
-keeps the severity of the rule. A `note` then names the file and line where the
-text enters:
+`default:` counts as well. A note on the finding says what decided:
 
 ```text
 233:24  CRITICAL actions/script-injection  Untrusted expression "${{ inputs.branch }}" ...
         note: Outside contributors can reach this input: .github/workflows/ci.yml:12 passes "${{ github.head_ref }}".
+41:18   CRITICAL actions/script-injection  Untrusted expression "${{ inputs.title }}" ...
+        note: Not known who writes this input: .github/workflows/ci.yml:19 passes "${{ steps.meta.outputs.title }}".
 ```
 
-The severity of the rule also stays when the callers are not known: for an action
-outside `.github`, which other repositories use, for a reusable workflow or
-action that nothing in the repository calls, and in a scan of a single file. A
-call that passes on a step or job output, or a variable written to `GITHUB_ENV`,
-is not followed, so its text counts as not known to come from outside.
+These values are surely fixed: text in the file, `github.sha`, `github.run_id`,
+`github.repository`, `github.ref`, `github.ref_name`, `github.actor` and the like,
+numbers, hashes and account names of the event, `runner`, `vars` and `secrets`,
+the result of a step or job, and `env` and `matrix` values made from these.
+`github.ref_name` is one of them because no event puts the branch of a fork there.
+
+The severity of the rule stays when a call passes anything else: the output of a
+step or job, a matrix made from one, other fields of the event, a variable that
+no `env:` lists, or a variable of a job with a script that names `GITHUB_ENV`. The
+output may hold fixed text all the same, but the scanner does not follow it. The
+same goes for such a value next to an input in one expression.
+
+The severity also stays when the callers are not known: for an action outside
+`.github`, which other repositories use, for a reusable workflow or action that
+nothing in the repository calls, and in a scan of a single file. A variable that a
+third-party action or a script file sets again under the same name is not seen.
 
 With `--fail-on error`, or `fail-on: high` in the GitHub Action, a warning does
 not fail the build. To give every finding of a rule the same severity again, name

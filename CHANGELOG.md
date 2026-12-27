@@ -6,7 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Changed
 
-- `actions/script-injection`, `actions/github-script-injection`, `actions/env-file-injection` and `actions/expression-dataflow` tell text that anyone can write from workflow and action inputs that only the project itself sets. Those are now a `warning` with a note that says why. The calls in the repository are followed for this: an input that gets, for example, a pull request title from one of them keeps the severity of the rule, and the note names the file and line of the call. With `--fail-on error`, or `fail-on: high` in the GitHub Action, the warnings no longer fail the build. Name the rule in the config, as in `"actions/script-injection": "critical"`, to keep one severity for all. Baselines stay valid.
+- `actions/script-injection`, `actions/github-script-injection`, `actions/env-file-injection` and `actions/expression-dataflow` tell text that anyone can write from workflow and action inputs that only the project itself sets. Those are now a `warning` with a note that says why. The calls in the repository are followed for this. An input that gets, for example, a pull request title or a step output from one of them keeps the severity of the rule, and the note names the file and line of the call. With `--fail-on error`, or `fail-on: high` in the GitHub Action, the warnings no longer fail the build. Name the rule in the config, as in `"actions/script-injection": "critical"`, to keep one severity for all. Baselines stay valid.
 - `actions/script-injection`, `actions/github-script-injection` and `actions/env-file-injection` no longer report an input that can only be true, false or a number, as `actions/expression-dataflow` already did.
 
 ### Added
