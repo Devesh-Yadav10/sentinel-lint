@@ -4,8 +4,15 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-26
+
 ### Fixed
 
+- `actions/expression-dataflow` follows a script file under another spelling of its path: `echo "$T" > f.sh` and then `. ./f.sh`, `source ./f.sh`, `bash ./f.sh`, `bash "$PWD/f.sh"` or `bash dir/../f.sh`. It also follows `cd`, `pushd` and `popd` for this, so `dir/f.sh` is `./f.sh` after `cd dir`. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `actions/expression-dataflow` reports a script file with untrusted text that is run by its path, as in `echo "$T" > f.sh; chmod +x f.sh; ./f.sh`, also behind `sudo`, `env` or `exec` and as `"$file"`. A copy made with `install -m 755 f.sh g.sh` is followed as well. A name without a slash is looked up on PATH and is not followed. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `actions/expression-dataflow` follows a script file that is written inside `$(...)`, backticks, `bash -c '...'` or `eval '...'`, as in `x=$(echo "$T" > f.sh); bash f.sh`. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `actions/expression-dataflow` reads a script file that is written as fixed text and names an untrusted `env` variable, as in `echo 'ls $T' > f.sh; bash f.sh` or `cat > f.sh <<'EOF'`. It is judged like `bash -c 'ls $T'` where the file is run, so `echo "$T"` in the file stays quiet, and so does a variable that is not exported when a new shell runs the file. `.` and `source` run it in the same shell, which has that variable too.
+- `actions/expression-dataflow` reads a command inside the pattern or the offset of an expansion, as in `${y#$(cmd)}`, `${y%$(cmd)}`, `${y/$(cmd)/z}` or `${y:$(cmd)0}`. Bash runs it, also in backticks and nested.
 - `actions/expression-dataflow` no longer reports a script file that is surely emptied before it runs, as in `: > file`, `> file` or `{ echo fixed; } > file`. The finding comes back when a later command is not known to leave the file alone, as the old text can be in a variable or a copy. The same file under another spelling of its path counts too, as in `: > ./f.sh`, and so does a file that is emptied after a `cd`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#221](https://github.com/draarivpatel-ui/sentinel-lint/pull/221).
 - `--format agent` keeps new findings when there are more than 50 groups and leaves out known ones from the baseline first. The number of findings that are not shown is right.
 - A finding that a rule reports twice at the same place counts once when an ignore comment hides it.
@@ -13,11 +20,6 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `--fix-dry-run` and `preview_fix` no longer promise a fix for a symbolic link or for a workflow that is not valid UTF-8, because `--fix` does not write those files.
 - `--changed` does not count a file that was only converted from CRLF to LF on disk.
 - An MCP `initialize` request without a protocol version gets an error and no longer resets a session that works.
-- `actions/expression-dataflow` follows a script file under another spelling of its path: `echo "$T" > f.sh` and then `. ./f.sh`, `source ./f.sh`, `bash ./f.sh`, `bash "$PWD/f.sh"` or `bash dir/../f.sh`. It also follows `cd`, `pushd` and `popd` for this, so `dir/f.sh` is `./f.sh` after `cd dir`. Reported by [@thecodeworm](https://github.com/thecodeworm).
-- `actions/expression-dataflow` reports a script file with untrusted text that is run by its path, as in `echo "$T" > f.sh; chmod +x f.sh; ./f.sh`, also behind `sudo`, `env` or `exec` and as `"$file"`. A copy made with `install -m 755 f.sh g.sh` is followed as well. A name without a slash is looked up on PATH and is not followed. Reported by [@thecodeworm](https://github.com/thecodeworm).
-- `actions/expression-dataflow` follows a script file that is written inside `$(...)`, backticks, `bash -c '...'` or `eval '...'`, as in `x=$(echo "$T" > f.sh); bash f.sh`. Reported by [@thecodeworm](https://github.com/thecodeworm).
-- `actions/expression-dataflow` reads a script file that is written as fixed text and names an untrusted `env` variable, as in `echo 'ls $T' > f.sh; bash f.sh` or `cat > f.sh <<'EOF'`. It is judged like `bash -c 'ls $T'` where the file is run, so `echo "$T"` in the file stays quiet, and so does a variable that is not exported when a new shell runs the file. `.` and `source` run it in the same shell, which has that variable too.
-- `actions/expression-dataflow` reads a command inside the pattern or the offset of an expansion, as in `${y#$(cmd)}`, `${y%$(cmd)}`, `${y/$(cmd)/z}` or `${y:$(cmd)0}`. Bash runs it, also in backticks and nested.
 
 ## [0.14.1] - 2026-12-26
 
@@ -376,7 +378,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.2...v0.13.0
