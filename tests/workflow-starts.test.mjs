@@ -133,6 +133,7 @@ test('a start without inputs, with fixed ones or of something else is not taken 
     ['a.py', 'post("https://api.github.com/repos/%s/dispatches" % repo, json=x)'],
     ['a.js', "app.get('/dispatches', list);"],
     ['a.js', 'const kDispatches = Symbol("dispatches");'],
+    ['a.js', 'await github.request("POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches", { workflow_id: "other.yml", inputs: { a } });'],
     ['a.js', 'await planPins(hcl, workflow, run.head_sha, { resolve });'],
     ['a.js', "github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: 'deploy.yml', ref: 'main' })"],
     ['.github/workflows/b.yml', flow('run: gh api repos/${{ github.repository }}/dispatches -f event_type=built\n')],

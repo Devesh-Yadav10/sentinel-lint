@@ -174,7 +174,8 @@ function isRepositoryAddress(before) {
 /** What an API call does here. */
 function readCall(text, start, matched) {
   const near = text.slice(start + matched.length, start + matched.length + MAX_CALL);
-  let given = argumentsOf(near, 0);
+  // Behind the end of the text with the address.
+  let given = argumentsOf(near, /^["'`]/.test(near) ? 1 : 0);
   if (/^["'`]?\/?dispatches/i.test(matched)) {
     const before = lineBefore(text, start, 300);
     // The route of a server that is asked for something. A start is always sent.
