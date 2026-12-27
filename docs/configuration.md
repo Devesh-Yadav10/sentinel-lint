@@ -91,11 +91,13 @@ Security relevant files are read before all others, so `maxFiles` never hides
 them behind ordinary files. The texts of all files stay in memory during a scan.
 A `maxFiles` above 100,000 raises the limit for the text too, by 10 KB for each
 file, and Node.js may need more memory then, as in
-`NODE_OPTIONS=--max-old-space-size=8192`. Folders such as `node_modules`, `dist` and `vendor`
-are skipped. In a folder named `build` only Dockerfiles are read, at any depth,
-because such a folder can hold source or output. Folders in it that are too deep,
-cannot be read or are over the limit for files and folders are left out and do not
-make a scan incomplete. Put `build/**` into `exclude` to leave all of it out.
+`NODE_OPTIONS=--max-old-space-size=8192`.
+
+Folders such as `node_modules`, `dist` and `vendor` are skipped. In a folder named
+`build` only Dockerfiles are read, at any depth, because such a folder can hold
+source or output. Folders in it that are too deep, cannot be read or are over the
+limit for files and folders are left out and do not make a scan incomplete. Put
+`build/**` into `exclude` to leave all of it out.
 
 Below `.github` only `.git` and `node_modules` are skipped, and a `build` folder is
 read in full. A `.github` inside a `build` folder is limited to Dockerfiles too.

@@ -4,6 +4,18 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Changed
+
+- A scan reads up to 100,000 files, no longer 20,000. A repository with a number between the two was an incomplete scan and is a complete one now, so its first scan takes longer and can report many more findings, all from files that were not read before. An input of a workflow or action can become a warning, because all of its callers are known now. A `maxFiles` in the configuration works as before.
+- A scan stops at 1 GB of text and is incomplete then, with `text-limit` as the reason. Before, such a scan could end without a report because the memory was full. A `maxFiles` above 100,000 raises this limit too.
+- A scan needs less memory, because the lines of a file are only split when a rule asks for them.
+
+### Fixed
+
+- A scan no longer slows down when several files have the same content and many findings, or when `uses:` in a workflow has a very long path.
+
+## [0.17.0] - 2026-12-27
+
 ### Added
 
 - New rule `terraform/neptune-unencrypted-cluster` reports a Neptune cluster with `storage_encrypted = false`. Contributed by [@om-kulkarni1281](https://github.com/om-kulkarni1281) in [#239](https://github.com/draarivpatel-ui/sentinel-lint/pull/239).
@@ -14,10 +26,6 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - The end of a long text report now says what to do for each place under "Fix these first", which moved below the counts by rule. It names one place of each rule before a second one of the same rule, and places in tests, examples and documentation after others of the same severity.
 - When a long report has only warnings, it names `sentinel-lint pin` if actions with a version tag are among them.
 - A long text report and the step summary of the GitHub Action list the actions of the owner of the scanned repository apart, no longer only those of the repository itself, and do not call them third-party. They are still findings.
-- A scan reads up to 100,000 files, no longer 20,000. A repository with a number between the two was an incomplete scan and is a complete one now, so it can have findings in files that were not read before. An input of a workflow or action can become a warning, because all of its callers are known now. A `maxFiles` in the configuration works as before.
-- A scan stops at 1 GB of text and is incomplete then, with `text-limit` as the reason. Before, such a scan could end without a report because the memory was full. A `maxFiles` above 100,000 raises this limit too.
-- A scan needs less memory, because the lines of a file are only split when a rule asks for them.
-- A scan no longer slows down when several files have the same content and many findings, or when `uses:` in a workflow has a very long path.
 
 ### Fixed
 
@@ -444,7 +452,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.1...v0.14.2
