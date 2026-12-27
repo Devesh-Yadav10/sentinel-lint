@@ -301,7 +301,9 @@ Copies are followed through assignments, strings, `+`, `-f`, `-replace`,
 and functions of the same script. Each parameter gets its own argument, by name, alias
 or position. An option that a simple function does not know goes to `$args` with
 the argument behind it. When it is not clear which parameter gets what, as with
-`@splat` arguments, every parameter gets all of them. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
+`@splat` arguments, every parameter gets all of them. A function that is defined
+more than once can run with any of its definitions. The arguments of `Start-Job`
+and `Invoke-Command` go to their script block, also as `-ArgumentList:$env:NAME`. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
 `Write-Output $env:NAME` and
 `git checkout $env:NAME` are accepted, because PowerShell does not split a value
 into words. Windows PowerShell 5.1 does not escape double quotes inside a value
