@@ -127,10 +127,30 @@ function inputName(path) {
 }
 
 // Ways to read a variable without its name, in Bash and in PowerShell.
-const READS_ANY_ENV = /\$\{!|\bprintenv\b|(?:^|[\s;|&(`])env\b(?!:)|\bdeclare\s+-\w*[nx]|\benv:(?!\w)|\benv:\w*\*|GetEnvironmentVariables\b|GetEnvironmentVariable\((?!\s*['"]\w+['"])/i;
+const READS_ANY_ENV = /\$\{!|\bprocess\.env(?!\.\w|\[\s*['"]\w+['"]\s*\])|\bprintenv\b|(?:^|[\s;|&(`])env\b(?!:)|\bdeclare\s+-\w*[nx]|\benv:(?!\w)|\benv:\w*\*|GetEnvironmentVariables\b|GetEnvironmentVariable\((?!\s*['"]\w+['"])/i;
 
 /** Variables of the runner with text from outside: the name of a branch, and the file with the event. */
 export const RUNNER_TEXT = Object.freeze(['GITHUB_HEAD_REF', 'GITHUB_EVENT_PATH']);
+
+// Variables that the runner, the system or the shell itself fills. The runner
+// refuses to replace the first ones through GITHUB_ENV.
+const SYSTEM_ENV_RE = /^(?:(?:GITHUB|RUNNER|ACTIONS|BASH|LC|HOMEBREW|ANDROID|JAVA_HOME|GOROOT)(?:_\w*)?|CI|HOME|PATH|PWD|OLDPWD|USER|USERNAME|USERPROFILE|LOGNAME|SHELL|SHLVL|HOSTNAME|HOSTTYPE|OSTYPE|MACHTYPE|TMPDIR|TEMP|TMP|LANG|TERM|IFS|RANDOM|SECONDS|LINENO|EPOCHSECONDS|EPOCHREALTIME|UID|EUID|PPID|BASHPID|FUNCNAME|PIPESTATUS|OPTARG|OPTIND|COLUMNS|LINES|COMSPEC|SYSTEMROOT|SYSTEMDRIVE|WINDIR|PROGRAMFILES|APPDATA|LOCALAPPDATA|ERRORLEVEL|CD|DATE|TIME)$/i;
+const isOfSystem = (name) => SYSTEM_ENV_RE.test(name) && !RUNNER_TEXT.includes(name.toUpperCase());
+
+/** Names that a script reads as a variable. In PowerShell only `env:NAME` is one of the environment. */
+function readNames(text) {
+  const names = [...text.matchAll(/\$\{?env:(\w+)|%(\w+)(?::[^%\n]*)?%|!(\w+)(?::[^!\n]*)?!/gi)].map((match) => match[1] ?? match[2] ?? match[3]);
+  if (!/\$\{?env:/i.test(text)) for (const [, name] of text.matchAll(/\$\{?#?([A-Za-z_]\w*)/g)) names.push(name);
+  return names.filter((name) => /^[A-Za-z_]/.test(name));
+}
+
+/** Names that a script gives a value itself. */
+function setNames(script) {
+  const names = new Set();
+  for (const [, name] of script.matchAll(/(?<!\w)([A-Za-z_]\w*)(?:\[[^\]\n]{0,100}\])?\+?=(?![=~])/g)) names.add(name);
+  for (const [line] of script.matchAll(/\b(?:read|for|select|mapfile|readarray|printf\s+-v|getopts)\b[^\n;]*/g)) for (const [name] of line.matchAll(/(?<![\w$]|\$\{)[A-Za-z_]\w*/g)) names.add(name);
+  return names;
+}
 
 /** Env values visible at one level of a workflow, with the levels around it. */
 class EnvScope {
@@ -194,6 +214,11 @@ class EnvScope {
     return this.reads.get(script);
   }
 
+  /** True when a command reads something that is no `env:` value, such as a copy that the script made. */
+  readsOther(command) {
+    return [...command.matchAll(/\$\{?(?:env:)?([A-Za-z_]\w*)/gi)].some(([, name]) => this.get(name.toLowerCase()) === undefined && !isOfSystem(name));
+  }
+
   readSources(script) {
     // The name in NAME=value is written there, not read.
     const text = script.replace(/\$\{\{.*?\}\}/gs, ' ').replace(/(^|[\s"'`;&|(])[A-Za-z_]\w*=(?![=~])/g, '$1 ');
@@ -206,6 +231,13 @@ class EnvScope {
       if (value === undefined || !(ignoresCase || value.spellings.includes(name))) continue;
       found.push({ name, ...joinSources([value, { ...NOTHING, unknown: this.isReplaceable(name.toLowerCase()) }]) });
     }
+    // A variable that no env has can come from an earlier step, through GITHUB_ENV.
+    if (this.isReplaceable('')) {
+      const own = setNames(script);
+      for (const name of new Set(readNames(text))) if (this.get(name.toLowerCase()) === undefined && !own.has(name) && !isOfSystem(name) && !RUNNER_TEXT.includes(name.toUpperCase())) found.push({ name, ...NOTHING, unknown: true });
+    }
+    // The event in a script of actions/github-script.
+    if (/\bcontext\b[^;]{0,40}\bpayload\b|\bpayload\b[^;]{0,40}\bcontext\b/.test(text)) found.push({ name: 'context.payload', outsider: true, inputs: NO_INPUTS, unknown: true });
     for (const name of RUNNER_TEXT) if ((ignoresCase ? text.toUpperCase() : text).includes(name)) found.push({ name, outsider: true, inputs: NO_INPUTS, unknown: true });
     return found;
   }

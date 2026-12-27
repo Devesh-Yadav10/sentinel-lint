@@ -50,8 +50,14 @@ Everything else is not known, and the severity of the rule stays:
 - A call passes a variable that no `env:` lists, or one of the workflow or job
   behind the first step. Every step, action or program can write it again through
   `GITHUB_ENV`.
-- Another variable that is not known reaches the same place in the script, as in
-  `X="$A $B"; eval "$X"`.
+- The script uses another variable that is not known: a pull request title, the
+  output of a step, or one that no `env:` lists and an earlier step can have set.
+  It counts when the script uses it in an unsafe way too, as in
+  `./notify.sh $INPUT $TITLE`. When the script runs the input as code, with
+  `eval`, `bash -c`, `iex` or the like, it counts anywhere in the script. Quoted
+  data, as in `./notify.sh $INPUT "$TITLE"`, changes nothing. JavaScript in
+  `actions/github-script` is not followed, so there every such variable and
+  `context.payload` count.
 - A script or workflow here can start the workflow with inputs: `gh workflow run`,
   the REST API, `createWorkflowDispatch` or an action made for it. When the name
   of the workflow is not fixed there, that counts for all of them. Fixed inputs
@@ -69,7 +75,8 @@ Everything else is not known, and the severity of the rule stays:
   repositories use, or a reusable workflow or action that nothing here calls with
   `./`.
 
-Three things are not looked at. Another repository can call a reusable workflow that
+Four things are not looked at. Text that a script gets by itself counts for nothing,
+for example the title from `gh pr view`. Another repository can call a reusable workflow that
 is also called here, and it can start a workflow here with a token. The scanner
 only sees this one. A program that is installed or downloaded can start a workflow
 as well, also one in `node_modules` or another folder of a tool. And a script that

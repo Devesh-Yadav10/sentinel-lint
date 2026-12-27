@@ -615,7 +615,8 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
       }
     }
     for (const name of mapEntries(root, 'name')) names.push(scalarText(scalarNode(name.value)) ?? '');
-    for (const runs of mapEntries(root, 'runs')) addSteps(mapEntries(runs.value, 'steps'), { workflowShell, scope });
+    // The variables of the job that uses an action are visible in its steps.
+    for (const runs of mapEntries(root, 'runs')) addSteps(mapEntries(runs.value, 'steps'), { workflowShell, scope: withEnvWrites(scope) });
     addSteps(mapEntries(root, 'steps'), { workflowShell, scope });
   }
 

@@ -234,9 +234,10 @@ export function judgeSource(ctx, source) {
 }
 
 /**
- * Judge a finding in a script. The shell can join several variables before the
- * place that is reported, so every variable that reaches it counts. `pick` gives
- * the first of the named ones that does.
+ * Judge a finding in a script. Other variables can reach the place that is
+ * reported, or make other code of the script. `pick` gets the names of those that
+ * are not known to be written by the project alone, the worst first, and gives the
+ * one that counts, or undefined when the script only uses them as data.
  */
 export function judgeScript(ctx, source, scope, script, pick = ([first]) => first) {
   const judged = judgeSource(ctx, source);
@@ -245,6 +246,6 @@ export function judgeScript(ctx, source, scope, script, pick = ([first]) => firs
   const others = scope.sourcesIn(script).filter((other) => !isKnown(other));
   if (others.length === 0) return judged;
   if (others[0].name === null) return { note: 'Not known who writes all of this text: the script can read variables that it does not name.' };
-  const name = pick(others.map((other) => other.name));
-  return name === undefined ? judged : { note: `Not known who writes all of this text: the variable "${name}" can be in it too.` };
+  const name = pick([...others.filter((other) => other.outsider), ...others.filter((other) => !other.outsider)].map((other) => other.name));
+  return name === undefined ? judged : { note: `Not known who writes all of this text: the script uses the variable "${name}" too.` };
 }
