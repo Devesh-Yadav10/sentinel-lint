@@ -839,6 +839,42 @@ const openSecurityGroupIngress = defineRule({
   },
 });
 
+const unencryptedRdsGlobalCluster = defineRule({
+  id: 'terraform/rds-global-cluster-unencrypted',
+  title: 'RDS global cluster storage encryption is disabled',
+  severity: 'warning',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformrds-global-cluster-unencrypted',
+  rationale:
+    'An RDS global cluster with storage encryption explicitly disabled stores cluster data without encryption at rest.',
+  fix:
+    'Set storage_encrypted = true when creating the global cluster. For an existing unencrypted global cluster, create a new encrypted global cluster and migrate the data.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, RDS_ENCRYPTION_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if (
+        (word ?? text) !== 'false' ||
+        block?.type !== 'resource' ||
+        block.labels[0] !== 'aws_rds_global_cluster'
+      ) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message:
+          'RDS global cluster explicitly disables storage encryption. Set storage_encrypted to true.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
@@ -850,4 +886,5 @@ export const terraformRules = Object.freeze([
   unencryptedDocdbCluster,
   unencryptedNeptuneCluster,
   unencryptedRedshiftCluster,
+  unencryptedRdsGlobalCluster,
 ]);
