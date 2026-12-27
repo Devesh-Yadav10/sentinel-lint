@@ -4471,7 +4471,10 @@ function fixedOutputText(command, words, { baseName, effectiveIndex }, context) 
     text += readsEscapes ? staticWordText(word).replace(/\\n/g, ' \n') : staticWordText(word);
   }
   text += end;
-  return args.length === 0 ? null : { text, spots };
+  if (text === '') return null;
+  // A bare `echo` still ends the line.
+  if (spots.length === 0) spots.push({ at: 0, start: words[effectiveIndex].start });
+  return { text, spots };
 }
 
 /** Remember what a command such as `cat input > file` or `tee file` put into a file. */

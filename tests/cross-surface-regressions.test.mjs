@@ -4001,6 +4001,8 @@ test('fixed text is joined as printf and echo write it', () => {
     `printf '%b' 'echo fixed # \\n' '$TAINTED' > f.sh`,
     `echo 'echo fixed # ' > f.sh\nprintf '$TAINTED' >> f.sh`,
     `echo '' '$TAINTED' > f.sh`,
+    `printf '%s' 'echo fixed # ' > f.sh\necho >> f.sh\nprintf '%s' '$TAINTED' >> f.sh`,
+    `printf '%s' 'echo fixed # ' > f.sh\nprintf '%s\\n' >> f.sh\nprintf '%s' '$TAINTED' >> f.sh`,
   ]) {
     const found = events(`${script}\nbash f.sh`);
     assert.deepEqual(found.map(({ start, end }) => [start, end]), [[script.indexOf('$TAINTED'), script.indexOf('$TAINTED') + 8]], script);
