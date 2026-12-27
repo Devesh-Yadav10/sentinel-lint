@@ -6,7 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `actions/expression-dataflow` no longer reports a script file that is surely emptied before it runs, as in `: > file`, `> file` or `{ echo fixed; } > file`. The finding comes back when a later command is not known to leave the file alone, as the old text can be in a variable or a copy. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#221](https://github.com/draarivpatel-ui/sentinel-lint/pull/221).
+- `actions/expression-dataflow` no longer reports a script file that is surely emptied before it runs, as in `: > file`, `> file` or `{ echo fixed; } > file`. The finding comes back when a later command is not known to leave the file alone, as the old text can be in a variable or a copy. The same file under another spelling of its path counts too, as in `: > ./f.sh`, and so does a file that is emptied after a `cd`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#221](https://github.com/draarivpatel-ui/sentinel-lint/pull/221).
 - `--format agent` keeps new findings when there are more than 50 groups and leaves out known ones from the baseline first. The number of findings that are not shown is right.
 - A finding that a rule reports twice at the same place counts once when an ignore comment hides it.
 - The reported range of a hidden Unicode tag covers the whole character.

@@ -786,14 +786,20 @@ function filePath(folder, name, fixedValue) {
 }
 
 const FOLDER_COMMANDS = new Set(['cd', 'pushd', 'popd']);
-const START_FOLDER = Object.freeze({ path: '', previous: null, stack: null });
+const START_FOLDER = Object.freeze({ path: '', previous: null, stack: null, unsure: false });
 
 /** A folder that nothing is known about. No other place in the script has the same one. */
 function unknownFolder(folder, start) {
   return { ...folder, path: `\u0000cd ${start}\u0000`, previous: folder.path };
 }
 
-/** The folder behind `cd`, `pushd` or `popd`. */
+/** The folder behind a `cd`, `pushd` or `popd`, and whether the command may not have run or may have failed. */
+function folderBehind(command, words, commandIndex, folder, fixedValue) {
+  const next = folderAfter(words, commandIndex, folder, fixedValue);
+  const isCertain = command.executionCertain === true && !command.operatorsBehind.includes('||');
+  return { ...next, unsure: !isCertain || (folder.unsure === true && !next.path.startsWith('/')) };
+}
+
 function folderAfter(words, commandIndex, folder, fixedValue) {
   const name = staticWordText(words[commandIndex]);
   const unknown = unknownFolder(folder, words[commandIndex].start);
@@ -2281,46 +2287,72 @@ class WrittenFiles {
 
   /** The fixed text of a file, as pieces that point to the one before. */
   text(name) {
-    const path = filePath(this.folder.path, name, this.fixedValue);
+    const path = this.path(name);
     let files = this;
     while (files !== null && !files.textByPath.has(path)) files = files.outer;
     return files?.textByPath.get(path) ?? null;
   }
 
   setText(name, piece) {
-    this.textByPath.set(filePath(this.folder.path, name, this.fixedValue), piece);
+    this.textByPath.set(this.path(name), piece);
   }
 
   named(name) {
     return this.byName.has(name) ? this.byName.get(name) : this.outer?.named(name);
   }
 
+  entry(path) {
+    return this.byPath.has(path) ? this.byPath.get(path) : this.outer?.entry(path);
+  }
+
   at(path) {
-    return this.byPath.has(path) ? this.byPath.get(path) : this.outer?.at(path);
+    return this.entry(path)?.use;
+  }
+
+  path(name) {
+    return filePath(this.folder.path, name, this.fixedValue);
+  }
+
+  /**
+   * Empty when the path of a name surely says which file it is. `link/../f.sh`
+   * can be another file, and so can a name behind a `cd` that may not have
+   * run. Then an overwrite does not count for the other names of the file.
+   */
+  doubt(name) {
+    return /(?:^|\/)\.\.(?:\/|$)/.test(name) || (this.folder.unsure && !name.startsWith('/')) ? name : '';
   }
 
   /** The text of the file that a program run by its path starts. */
   run(name) {
-    return this.at(filePath(this.folder.path, name, this.fixedValue));
+    return this.at(this.path(name));
   }
 
   get(name) {
-    const path = filePath(this.folder.path, name, this.fixedValue);
+    const path = this.path(name);
     const written = this.named(name);
-    return written === undefined || written.path === path ? this.at(path) : strongerUse(this.at(path), written.use);
+    const { use, kept } = this.entry(path) ?? {};
+    return written === undefined || (written.path === path && kept !== true) ? use : strongerUse(use, written.use);
   }
 
   set(name, use) {
-    const path = filePath(this.folder.path, name, this.fixedValue);
+    const path = this.path(name);
     this.byName.set(name, { path, use });
-    this.byPath.set(path, use);
+    const old = this.entry(path);
+    const doubt = this.doubt(name);
+    const replaces = old?.use === undefined || old.doubt === doubt;
+    // If this may be another file, the names from before keep their text.
+    const kept = (!replaces && use === undefined) || (old?.kept === true && doubt !== '');
+    this.byPath.set(path, replaces || use === undefined ? { use, doubt, kept } : { use: strongerUse(old.use, use), doubt: null, kept });
   }
 
   /** Files outlive the substitution or the shell that wrote them. Whether that one ran is not known. */
   passOn(context) {
     if (!chargeAnalysisWork(context, this.byPath.size + this.textByPath.size)) return;
     for (const [path, piece] of this.textByPath) if (piece !== null) this.outer?.textByPath.set(path, piece);
-    for (const [path, use] of this.byPath) if (use !== undefined) this.outer?.byPath.set(path, strongerUse(this.outer.at(path), use));
+    for (const [path, { use, doubt }] of this.byPath) {
+      const old = this.outer?.entry(path);
+      if (use !== undefined) this.outer?.byPath.set(path, { use: strongerUse(old?.use, use), doubt: old?.use === undefined || old.doubt === doubt ? doubt : null, kept: old?.kept });
+    }
   }
 }
 
@@ -2785,7 +2817,7 @@ function outputTaint({ tokens, unread }, outer, context, depth, arithmetic = fal
     if (FOLDER_COMMANDS.has(commandName) && !command.ownShell) {
       // The commands behind it read their files in the new folder.
       moved ??= new WrittenFiles(outer.files);
-      moved.folder = folderAfter(words, effectiveIndex, moved.folder, moved.fixedValue);
+      moved.folder = folderBehind(command, words, effectiveIndex, moved.folder, moved.fixedValue);
       state = { get: (name) => outer.get(name), getFile: (name) => moved.get(name), files: moved };
     }
     const any = strongerUse(fromArguments, fromInput);
@@ -4222,7 +4254,7 @@ function isFixedWord(word) {
 }
 
 /** One unambiguous open of a fixed file. Other redirections may fail first. */
-function truncatingRedirection(command, noclobber, directoryMayChange) {
+function truncatingRedirection(command, noclobber) {
   const redirections = command.filter((item) => item.type.startsWith('redirection-'));
   const operator = redirections.at(-2);
   const target = redirections.at(-1);
@@ -4230,11 +4262,9 @@ function truncatingRedirection(command, noclobber, directoryMayChange) {
       (target.operator !== '>|' && (target.operator !== '>' || noclobber))) return null;
   if (redirections.length !== 2 &&
       !(redirections.length === 3 && /^\d$/.test(unquotedStaticWordText(redirections[0].word) ?? ''))) return null;
-  const text = staticWordText(target.word);
-  // Do not resolve globs, brace expansions, aliases of descriptors or path names.
-  if (text === null || !/^[A-Za-z0-9_./-]+$/.test(text) || /^\/(?:dev|proc)\//.test(text)) return null;
-  if (directoryMayChange && !text.startsWith('/')) return null;
-  return text;
+  const text = fileKey(target.word);
+  // Do not resolve globs, brace expansions or aliases of descriptors.
+  return /^(?:\u0000PWD\u0000\/)?[A-Za-z0-9_./-]+$/.test(text) && !/^\/(?:dev|proc)\//.test(text) ? text : null;
 }
 
 /** A brace group can replace a file when its entire body prints only fixed text. */
@@ -4276,7 +4306,7 @@ const WRITES_NO_FILE = new Set([
  * file. The text can be in a variable, a copy, a link, an index or an archive,
  * so any command that is not known to be harmless counts.
  */
-function leavesFilesAlone(command, words, emptied, outputsOpen, context) {
+function leavesFilesAlone(command, words, isEmptied, writes, outputsOpen, context) {
   const { classification } = command;
   // A later pass of a loop, or a call of a function, comes behind commands that were not read yet.
   if (command.inLoop || command.inFunctionBody) return false;
@@ -4285,13 +4315,15 @@ function leavesFilesAlone(command, words, emptied, outputsOpen, context) {
   }
   if (printsFixedText(command, words, context)) return true;
   const { candidates } = classification;
-  if (candidates.length > 1 || classification.identityCertain !== true) return false;
   const [candidate] = candidates;
+  // It runs the emptied file, or the fixed text that is in there now.
+  const file = candidates.length === 1 ? runFile(words, candidate, writes) : null;
+  if (file !== null) return isEmptied(file);
+  if (candidates.length > 1 || classification.identityCertain !== true) return false;
   if (candidate !== undefined) {
     if (candidate.commandName === null || context.functionNames.has(candidate.commandName)) return false;
-    // It runs the emptied file, or the fixed text that is in there now.
     const source = shellInputSource(words, candidate);
-    if (source !== null) return source.file !== undefined && emptied.has(source.file);
+    if (source !== null) return source.file !== undefined && isEmptied(source.file);
     if (!WRITES_NO_FILE.has(candidate.commandName)) return false;
   } else if (words.length > 0 && classification.assignmentOnly !== true && classification.frameOps.length === 0) return false;
   // What it prints can be the old text, and the file it goes to can be a link.
@@ -4385,8 +4417,9 @@ function fixedOutputText(command, words, { baseName, effectiveIndex }, context) 
 /** Remember what a command such as `cat input > file` or `tee file` put into a file. */
 function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclobber, preCommandState, state, context) {
   const { candidates, identityCertain } = command.classification;
-  // The shell empties the file, whatever the command is.
-  for (const { text, append, force } of stdoutTargets) if (!append && (force || !noclobber) && command.executionCertain === true) state.files.setText(text, null);
+  // The shell empties the file, whatever the command is. For a block, that was at its start.
+  const endsBlock = command.closedSubshell !== null || command.classification.frameOps.some(({ op }) => op === 'close');
+  if (!endsBlock) for (const { text, append, force } of stdoutTargets) if (!append && (force || !noclobber) && command.executionCertain === true) state.files.setText(text, null);
   const copy = candidates.find(({ baseName }) => /^(?:cp|mv|ln|install)$/.test(baseName));
   if (copy !== undefined) {
     const files = words.slice(copy.effectiveIndex + 1).map(fileKey).filter((text) => !text.startsWith('-'));
@@ -4923,11 +4956,11 @@ function analyzeTokens(tokens, state, events, outerContext) {
   const persistentOutputs = new Map();
   // These can change on a path the analysis cannot prove was taken.
   let noclobber = outerContext.noclobber === true;
-  let directoryMayChange = false;
   // What such a script writes later, or at the same time, is not followed in order.
   let fileStateUncertain = commands.some((command) => command.startsProcessSubstitution);
-  // The untrusted text that was in a file before a truncation emptied it.
+  // The untrusted text that was in a file before a truncation emptied it, by the path of the file.
   const emptied = new Map();
+  const isEmptied = (name) => emptied.get(state.files.path(name))?.doubt === state.files.doubt(name);
 
   for (const [commandIndex, command] of commands.entries()) {
     if (!chargeAnalysisWork(context, Math.max(1, command.length))) return;
@@ -4989,9 +5022,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const visible = command.inFunctionBody
       ? { get: (name) => (OWN_IN_FUNCTION_RE.test(name) ? ownPositionals.get(name) : state.get(name)), getFile: (name) => state.getFile(name), files: state.files }
       : state;
-    if (emptied.size > 0 && !leavesFilesAlone(command, words, emptied, outputsMayBeOpen(command, persistentOutputs), context)) {
+    if (emptied.size > 0 && !leavesFilesAlone(command, words, isEmptied, writes, outputsMayBeOpen(command, persistentOutputs), context)) {
       if (!chargeAnalysisWork(context, emptied.size)) return;
-      for (const [text, use] of emptied) state.setFile(text, strongerUse(state.getFile(text) ?? null, use));
+      for (const { name, use } of emptied.values()) state.setFile(name, strongerUse(state.getFile(name) ?? null, use));
       emptied.clear();
     }
     const preCommandState = new PreCommandState(visible);
@@ -5077,6 +5110,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         if (targets === undefined) continue;
         if (!chargeAnalysisWork(context, targets.length)) return;
         opened.set(fd, new Set(targets.map(({ text }) => text)));
+        for (const { text, append, force } of targets) if (!append && (force || !noclobber) && command.executionCertain === true) state.files.setText(text, null);
       }
       frame.openOutputs = opened;
     }
@@ -5101,7 +5135,6 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (commandName === 'set' && maySetNoclobber(words, effectiveIndex)) noclobber = true;
       else if (commandName === 'set' && noclobber && clearsNoclobber(command, words, frames, context)) noclobber = false;
       if (commandName === 'shopt' && words.slice(effectiveIndex + 1).some((word) => !isFixedWord(word) || staticWordText(word) === 'noclobber')) noclobber = true;
-      if (commandName === 'cd' || commandName === 'pushd' || commandName === 'popd') directoryMayChange = true;
       // A later open can fail after a permission change. Shell code can
       // also change the directory, options or meaning of a later command.
       if (commandName === null || functions.has(commandName) ||
@@ -5115,7 +5148,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         mayRunInBackground(command, words, command.frame === null && command.pipesToNext !== true && persistentOutputs.size === 0, context))) fileStateUncertain = true;
     const canTruncate = !fileStateUncertain && context.depth === 0 && canClearTaint &&
       !command.ownShell && command.closedSubshell === null && frames.every((frame) => frame.ownShell !== true);
-    const truncatedFile = canTruncate ? truncatingRedirection(command, noclobber, directoryMayChange) : null;
+    const truncatedFile = canTruncate ? truncatingRedirection(command, noclobber) : null;
     if (bareExec) {
       const ownShell = frames.some((frame) => frame.ownShell === true);
       const changes = [];
@@ -5399,7 +5432,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const moves = callsFunction ? context.functionsMove && !defines : FOLDER_COMMANDS.has(resolved.commandName);
     if (moves && !command.ownShell) {
       const { folder } = state.files;
-      const next = callsFunction ? unknownFolder(folder, words[0].start) : folderAfter(words, resolved.effectiveIndex, folder, fixedValue);
+      const next = callsFunction ? unknownFolder(folder, words[0].start) : folderBehind(command, words, resolved.effectiveIndex, folder, fixedValue);
       const holder = shellFrame(command);
       if (holder !== null) holder.folder = next;
       else if (command.inFunctionBody) bodyFolders.set(command.functionBody, next);
@@ -5573,7 +5606,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         groupWritesFixedText(commands, current, command.frame, context);
       if (empty || fixedGroup) {
         const old = state.getFile(truncatedFile);
-        if (old !== undefined) emptied.set(truncatedFile, old);
+        if (old !== undefined) emptied.set(state.files.path(truncatedFile), { name: truncatedFile, use: old, doubt: state.files.doubt(truncatedFile) });
         state.deleteFile(truncatedFile);
       }
     }

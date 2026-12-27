@@ -3952,6 +3952,67 @@ test('fixed text that names an untrusted variable is judged like bash -c where t
   assert.deepEqual(kinds(`echo 'bash f.sh; ls $TAINTED; ./f.sh' > f.sh\nbash f.sh`), ['unquoted']);
 });
 
+test('an emptied file is the same file under another spelling of its path', () => {
+  const run = (script) => events('echo "$TAINTED" > f.sh\n' + script).filter(({ kind }) => kind === 'shell-input');
+  for (const script of [
+    ': > ./f.sh\nbash f.sh',
+    ': > f.sh\nbash ./f.sh',
+    ': > "$PWD/f.sh"\n./f.sh',
+    '> .//f.sh\nchmod +x f.sh\n./f.sh',
+    ': > f.sh\n./f.sh\n"$PWD/f.sh"\nbash ./f.sh\n. f.sh',
+    '{ echo fixed; } > ./f.sh\n./f.sh',
+    ": > f.sh\necho 'echo fixed' >> ./f.sh\n./f.sh",
+    'cd dir\n: > f.sh\nbash f.sh',
+    'cd dir\necho "$TAINTED" > f.sh\n: > ./f.sh\n./f.sh',
+    'cd "$DIR"\necho "$TAINTED" > f.sh\n: > ./f.sh\nbash f.sh',
+    '(cd dir && make)\n: > ./f.sh\n./f.sh',
+  ]) assert.deepEqual(run(script), [], script);
+  for (const script of [
+    ': > f.sh\ncp b ./f.sh\n./f.sh',
+    ': > ./f.sh\ncp b f.sh\nbash f.sh',
+    ': > f.sh\n./generate\n./f.sh',
+    ': > f.sh\n"$PWD/generate"\n./f.sh',
+    ': > f.sh\n./f.sh "$(cp b f.sh)"\n./f.sh',
+    ': > dir/f.sh\n./f.sh',
+    'cd dir\n: > f.sh\ncd ..\n./f.sh',
+    'cd dir\n: > f.sh\nbash ../f.sh',
+    ': > f.sh\ncd "$GITHUB_WORKSPACE"\nbash f.sh',
+    'set -C\n: > ./f.sh\n./f.sh',
+    // The folder can be a link, and then the parent is another one.
+    ': > link/../f.sh\nbash f.sh',
+    'echo fixed > link/../f.sh\nbash f.sh',
+    'cd link\necho fixed > ../f.sh\ncd ..\nbash f.sh',
+    'echo fixed > link/../f.sh\necho fixed > link/../f.sh\nbash f.sh',
+  ]) assert.ok(run(script).length > 0, script);
+  for (const script of [
+    'echo "$TAINTED" > link/../f.sh\necho fixed > f.sh\nbash link/../f.sh',
+    'echo "$TAINTED" > dir/f.sh\ntest -n "$A" && cd dir\necho fixed > f.sh\ntest -n "$A" && cd ..\nbash dir/f.sh',
+    'echo "$TAINTED" > dir/f.sh\ncd dir || true\n: > f.sh\nbash "$OLDPWD/dir/f.sh"\ncd -\nbash dir/f.sh',
+  ]) assert.ok(events(script).length > 0, script);
+  for (const script of [
+    'x=$(cd dir; echo "$TAINTED" > ../f.sh)\necho fixed > f.sh\nbash f.sh',
+    'mkdir -p dir && cd dir\necho "$TAINTED" > f.sh\necho fixed > ./f.sh\n./f.sh',
+    'echo "$TAINTED" > f.sh\necho fixed > link/../f.sh\necho fixed > ./f.sh\nbash f.sh',
+  ]) assert.deepEqual(events(script), [], script);
+  for (const script of ['../f.sh', 'dir/../f.sh']) assert.deepEqual(events(`echo "$TAINTED" > ${script}\necho fixed > ${script}\nbash ${script}`), [], script);
+});
+
+test('fixed text behind a truncation can still name an untrusted variable', () => {
+  for (const script of [
+    `: > f.sh\necho 'ls $TAINTED' >> f.sh\nbash f.sh`,
+    `echo "$TAINTED" > f.sh\n: > ./f.sh\necho 'ls $TAINTED' >> f.sh\n./f.sh`,
+    `echo "$TAINTED" > f.sh\n: > f.sh\ncat >> f.sh <<'EOF'\nls $TAINTED\nEOF\nbash f.sh`,
+    `echo "$TAINTED" > f.sh\n{ echo 'ls $TAINTED'; } > f.sh\nbash f.sh`,
+    `( echo 'ls $TAINTED' ) > f.sh\nbash f.sh`,
+  ]) assert.deepEqual(events(script).map(({ kind }) => kind), ['unquoted'], script);
+  for (const script of [
+    `echo 'ls $TAINTED' > f.sh\n: > ./f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\n{ echo ls; } > f.sh\nbash f.sh`,
+    `echo "$TAINTED" > f.sh\n: > f.sh\necho 'echo "$TAINTED"' >> f.sh\nbash f.sh`,
+  ]) assert.deepEqual(events(script), [], script);
+  assert.deepEqual(events(`echo 'ls $TAINTED' > f.sh\nset -C\n: > f.sh\nbash f.sh`).map(({ kind }) => kind), ['unquoted']);
+});
+
 test('odd file names do not stop the scan', () => {
   for (const name of ['""', '.', '..', '/', '//', './', '../..', '/..', '~', '"$PWD"', '"$HOME"', '"$PWD/"', '"${PWD:-x}"', '$()', '"$(pwd)"', '*', '{a,b}/f.sh', '$1', '"$@"', '"a\nb"', "$'\\x00'", 'x'.repeat(5000), './'.repeat(5000) + 'f.sh', '../'.repeat(3000) + 'f.sh']) {
     for (const script of [`echo "$TAINTED" > ${name}\nbash ${name}\n${name}`, `cd ${name}\npushd ${name}\npopd\npopd\ncd -\necho "$TAINTED" > f.sh\n./f.sh`, `cd\ncd -\npopd\npushd\npushd +1\ncd a b\ncd -- ${name}`]) {
