@@ -3,8 +3,11 @@
  * text from outside must never get lost: the start is found, or nothing is known.
  */
 import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import { byRule, scanTree } from './helpers.mjs';
+import { byRule, makeTree, scanTree } from './helpers.mjs';
+import { findUnscannedStarts } from '../src/unscanned-starts.mjs';
 import { findWorkflowStarts } from '../src/rules/workflow-starts.mjs';
 import { readWorkflow } from '../src/rules/workflow-steps.mjs';
 
@@ -32,7 +35,7 @@ function started(file, text) {
   return findWorkflowStarts(files, new Map([...models].filter(([path]) => path !== file)), models);
 }
 
-const COMMANDS = ['gh workflow run deploy.yml', 'gh workflow run deploy', 'gh -R o/r workflow run deploy.yml', 'gh workflow run --ref main deploy.yml', 'gh workflow run "deploy.yml" -r "$REF"', '"gh" "workflow" "run" deploy.yml', 'gh.exe workflow run deploy.yml', 'ghr workflow run deploy.yml', '"$GH" workflow run deploy.yml', 'gh workflow \\\n  run deploy.yml', 'gh workflow run deploy.yml \\\n '];
+const COMMANDS = ['gh workflow run deploy.yml', 'gh workflow run deploy', 'gh -R o/r workflow run deploy.yml', 'gh workflow run --ref main deploy.yml', 'gh workflow run "deploy.yml" -r "$REF"', '"gh" "workflow" "run" deploy.yml', 'gh.exe workflow run deploy.yml', 'ghr workflow run deploy.yml', '"$GH" workflow run deploy.yml', 'gh workflow \\\n  run deploy.yml', 'gh workflow run deploy.yml \\\n ', 'gh workflow -R o/r run deploy.yml', 'gh workflow --repo "$GITHUB_REPOSITORY" run deploy.yml', 'gh workflow --repo=o/r run deploy.yml', 'gh -R "$OWNER/$NAME" workflow run deploy.yml', 'gh workflow -R "$(git config x.y)" run deploy.yml', 'gh workflow run -R "$GITHUB_REPOSITORY" deploy.yml'];
 const OPTIONS = ['-f ', '-F ', '--field ', '--raw-field ', '--field=', '-f'];
 const VALUES = [
   '"target=$B"', 'target="$B"', 'target=$B', "target='x'$B", 'target="Preview | $B"', 'target="a && $B"', 'target="a; $B"', 'target="a > $B"', 'target="a # $B"', 'target="it\'s | $B"', 'target="a \\"b\\" | $B"', "target='a | '\"$B\"",
@@ -80,6 +83,11 @@ test('an input is found where a program, a list or a variable has the command', 
     ['a.sh', 'echo "-ftarget=$B" | xargs gh workflow run deploy.yml'],
     ['a.sh', 'gh workflow "$SUB" deploy.yml -f target="$B"'],
     ['a.sh', 'gh workflow run $ARGS'],
+    ['a.sh', 'gh workflow -R "$REPO" "$SUB" deploy.yml -f target="$B"'],
+    ['a.sh', 'gh workflow -Ro/r run deploy.yml -f target="$B"'],
+    ['a.sh', 'gh workflow \\\n  --repo "$REPO" \\\n  run deploy.yml -f target="$B"'],
+    ['a.js', "exec('gh', ['workflow', '--repo', repo, 'run', 'deploy.yml', '-f', x])"],
+    ['a.py', 'run(["gh", "-R", repo, "workflow", "-R", repo, "run", "deploy.yml", "-f", x])'],
     ['a.sh', 'gh workflow run deploy.yml }"$B"'],
     ['a.sh', `echo ${'a '.repeat(150)}"a"; X='gh workflow run deploy.yml -f target='; eval "$X$B"`],
     ['a.sh', `echo ${'a '.repeat(1000)}# ; gh workflow run deploy.yml -f target="$B"`],
@@ -106,6 +114,9 @@ test('an input is found where a program, a list or a variable has the command', 
     ['a.php', "$client->api('repo')->workflows()->dispatches('o', 'r', 'deploy.yml', 'main', $x);"],
     ['a.java', 'repository.getWorkflow("deploy.yml").dispatch("main", inputs);'],
     ['.github/workflows/b.yml', flow('run: gh workflow run\n          deploy.yml -f target="$B"\n')],
+    ['.github/workflows/b.yml', flow('run: gh workflow -R ${{ github.repository }} run deploy.yml -f target="$B"\n')],
+    ['.github/workflows/b.yml', flow('run: gh workflow -R ${{ inputs.a && inputs.b || github.repository }} run deploy.yml -f target="$B"\n')],
+    ['.github/workflows/b.yml', flow('run: curl "$API/repos/o/r/actions/workflows/${{ inputs.file }}/dispatches" -d "$B"\n')],
     ['.github/workflows/b.yml', flow('run: $CMD "target=$B"\n        env:\n          CMD: gh workflow run deploy.yml -f\n')],
     ['.github/workflows/b.yml', flow('run: $CMD -f "target=$B"\n        env:\n          CMD: gh workflow run deploy.yml\n')],
     ['.github/workflows/b.yml', flow('uses: a/retry@v1\n        with:\n          command: gh workflow run deploy.yml -f target="a | $B"\n')],
@@ -126,6 +137,10 @@ test('a start without inputs, with fixed ones or of something else is not taken 
     ['a.sh', 'gh workflow run deploy.yml -f target=prod >> "$GITHUB_STEP_SUMMARY" 2>&1'],
     ['a.sh', 'gh workflow run deploy.yml --ref main \\\n  --field target=prod\necho "$B"'],
     ['a.sh', 'gh workflow run other.yml -f target="a | $B"'],
+    ['a.sh', 'gh workflow -R "$GITHUB_REPOSITORY" run deploy.yml'],
+    ['a.sh', 'gh workflow -R o/r run other.yml -f target="$B"'],
+    ['a.sh', 'gh workflow -R "$GITHUB_REPOSITORY" list --json name'],
+    ['a.sh', 'gh workflow -R o/r view deploy.yml; ./run "$B"'],
     ['a.sh', 'echo "The workflow run $RUN_ID has ended"'],
     ['a.sh', 'gh run watch "$ID" # of the workflow run'],
     ['a.sh', 'gh api "repos/${GITHUB_REPOSITORY}/dispatches" -f event_type=x'],
@@ -166,4 +181,25 @@ test('a script in a place that is not scanned can start a workflow too', async (
     assert.match(await severity(tree), /^warning Only someone/, Object.keys(tree)[0]);
   }
   assert.match(await severity({ 'vendor/tools/go.py': 'run("gh workflow run deploy.yml -f a=" + b)\n', 'Makefile': 'go:\n\tpython vendor/tools/go.py\n' }), /^critical/);
+});
+
+test('a file that is too large is not read into memory', async (t) => {
+  const start = 'gh workflow run deploy.yml -f target="$1"\n';
+  const root = await makeTree(t, { 'build/a.sh': start, 'build/b.log': 'a line of a log\n'.repeat(600), 'build/c.bin': Buffer.alloc(9000) });
+  const sizes = [];
+  const open = fs.open;
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open.apply(fs, args);
+    const { read, readFile } = handle;
+    handle.read = (buffer, ...more) => { sizes.push(buffer.length); return read.call(handle, buffer, ...more); };
+    handle.readFile = async (...more) => { const text = await readFile.apply(handle, more); sizes.push(text.length); return text; };
+    return handle;
+  });
+  const search = (maxBytes) => findUnscannedStarts([{ relative: 'build', absolute: path.join(root, 'build'), isDirectory: true }], { maxBytes });
+  const small = await search(5000);
+  assert.equal(small.complete, false);
+  assert.ok(Math.max(...sizes) <= 4096, String(sizes));
+  // Zeros are no text, whatever their number is, and do not count.
+  const enough = await search(9700);
+  assert.deepEqual([enough.complete, enough.files.map((file) => file.path)], [true, ['build/a.sh']]);
 });

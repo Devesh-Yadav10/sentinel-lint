@@ -20,15 +20,16 @@ const TOOL_DIRS = new Set([
   '.cache', '.nyc_output', '.next', '.nuxt', '.svelte-kit', '.terraform', '.turbo', '.parcel-cache',
 ]);
 
-/** Text of a file, or null when it is no text. */
-async function readScript(absolute, size) {
+/** Text of a file, null when it is no text, or undefined when it has more than `room` bytes. */
+async function readScript(absolute, size, room) {
   const handle = await fs.open(absolute, 'r');
   try {
     const sample = Buffer.alloc(Math.min(size, SAMPLE_BYTES));
     await handle.read(sample, 0, sample.length, 0);
     // A script in UTF-16 has a mark, or a zero byte in every second place.
-    const isWide = (sample[0] === 0xff && sample[1] === 0xfe) || (sample.length > 3 && sample[1] === 0 && sample[3] === 0);
+    const isWide = (sample[0] === 0xff && sample[1] === 0xfe) || (sample.length > 3 && sample[0] !== 0 && sample[1] === 0 && sample[2] !== 0 && sample[3] === 0);
     if (!isWide && sample.includes(0)) return null;
+    if (size > room) return undefined;
     return (await handle.readFile()).toString(isWide ? 'utf16le' : 'utf8');
   } finally {
     await handle.close();
@@ -37,11 +38,11 @@ async function readScript(absolute, size) {
 
 /**
  * @param {{relative: string, absolute: string, isDirectory: boolean}[]} places What the walk left out.
- * @param {{pinned?: boolean}} [options] Refuse a file that a link leads elsewhere by now.
+ * @param {{pinned?: boolean, maxBytes?: number}} [options] `pinned` refuses a file that a link leads elsewhere by now.
  * @returns {Promise<{files: {path: string, text: string}[], complete: boolean}>} Files that can start a
  * workflow. `complete` is false when a place could not be searched to its end.
  */
-export async function findUnscannedStarts(places, { pinned = false } = {}) {
+export async function findUnscannedStarts(places, { pinned = false, maxBytes = MAX_BYTES } = {}) {
   const files = [];
   const queue = [...places];
   let entries = 0;
@@ -63,10 +64,10 @@ export async function findUnscannedStarts(places, { pinned = false } = {}) {
         continue;
       }
       const { size } = await fs.stat(absolute);
-      const text = await readScript(absolute, size);
+      const text = await readScript(absolute, size, maxBytes - bytes);
       if (text === null) continue;
+      if (text === undefined) return { files, complete: false };
       bytes += size;
-      if (bytes > MAX_BYTES) return { files, complete: false };
       if (mayStartWorkflow({ path: relative, text })) files.push({ path: relative, text });
     } catch (error) {
       if (error.code !== 'ENOENT') complete = false;

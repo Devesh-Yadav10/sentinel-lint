@@ -14,7 +14,16 @@ import { readYaml, scalarNode, scalarOffset } from './yaml-reader.mjs';
 // Text for people. Everything else can be a script.
 const DOCUMENT_RE = /\.(?:md|mdx|markdown|txt|rst|adoc|html?|css|svg)$/i;
 const YAML_RE = /\.ya?ml$/i;
-const START_RE = /\bgh\s+workflow\s+["']?\$|(?:\bgh(?:\.exe)?\b["'\s,\\]{1,20}(?:(?:-R|--repo)["'\s,=]{0,20}[^\s"',]{1,200}["'\s,\\]{1,20})?)?\bworkflow\b['"\s,\\]{1,20}run\b(?!-)|\/dispatches\b|(?<!\bSymbol\()["'`]dispatches["'`]|create_?workflow_?dispatch\w*|create_?dispatch\s*\(|\bworkflow_?dispatch\s*\(|\bdispatches\s*\(|getWorkflow\([^()]*\)\s*\.dispatch\s*\(/gi;
+// Between the words of a command: spaces, a line that goes on, and the quotes and commas of a list.
+const GAP = /["'\s,\\]{1,20}/.source;
+// The option for the repository can stand behind "gh" and behind "workflow".
+const REPOSITORY_OPTION = `${/(?:-R|--repo\b)(?:\$\{\{[^}]{0,150}\}\}|\$(?!\{\{)|[^;|&$]){1,200}?/.source}${GAP}`;
+const START_RE = new RegExp([
+  `\\bgh${GAP}(?:${REPOSITORY_OPTION})?${/workflow\s+(?:(?:-R|--repo\b)[=\s]{0,20}[^\s;|&]{1,200}\s+)?["']?\$/.source}`,
+  `(?:\\bgh(?:\\.exe)?\\b${GAP}(?:${REPOSITORY_OPTION})?)?\\bworkflow\\b${GAP}(?:${REPOSITORY_OPTION})?${/run\b(?!-)/.source}`,
+  /\/dispatches\b|(?<!\bSymbol\()["'`]dispatches["'`]|create_?workflow_?dispatch\w*|create_?dispatch\s*\(/.source,
+  /\bworkflow_?dispatch\s*\(|\bdispatches\s*\(|getWorkflow\([^()]*\)\s*\.dispatch\s*\(/.source,
+].join('|'), 'gi');
 // Behind "workflow run", an input or a file with a workflow.
 const IS_COMMAND_RE = /^(?:[^\n]|\\\n)*?\s["']?-{1,2}(?:[fF]\b|field\b|raw-field\b|json\b)|^['"\s,\\]*[\w.-]+\.ya?ml\b/;
 // What a shell or another language puts something else in place of.
@@ -158,9 +167,12 @@ function readGh(text, start, matched, before) {
 
 const isFixedInput = (word) => word !== undefined && word.fixed && !word.text.includes('=@') && !word.text.endsWith('=');
 
+/** The text with one word, such as $github.repository, for every expression in it. */
+const withPlainExpressions = (text) => text.replace(/\$\{\{([^{}]*)\}\}/g, (all, expression) => `$${expression.trim().replace(/[^\w.]+/g, '_')}`);
+
 /** True for the address of the repository itself, where a repository_dispatch event is sent. */
 function isRepositoryAddress(before) {
-  const text = before.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (all, expression) => `$${expression.replace(/[^\w.]+/g, '_')}`);
+  const text = withPlainExpressions(before);
   const [, owner, name] = /\brepos\/([^/\s"'`]+)(?:\/([^/\s"'`]+))?$/.exec(text) ?? [];
   if (owner === undefined) return false;
   const isFixed = (part) => /^[\w.-]+$/.test(part);
@@ -180,7 +192,7 @@ function readCall(text, start, matched) {
     const before = lineBefore(text, start, 300);
     // The route of a server that is asked for something. A start is always sent.
     if (/\.(?:get|use|all|route|delete)\s*\(\s*["'`]$/.test(before)) return undefined;
-    const named = /\/workflows\/((?:\$\{\{.*?\}\}|[^/\s])*)$/.exec(before);
+    const named = /\/workflows\/([^/\s]*)$/.exec(withPlainExpressions(before));
     if (named === null) return isRepositoryAddress(before) ? undefined : { name: null };
     if (/^[\w.-]+\.ya?ml$/.test(named[1])) return { name: named[1] };
     const constant = /^\$\{(\w+)\}$/.exec(named[1]);
@@ -257,9 +269,10 @@ function startsIn(given, isWhole = true) {
       // Far into a line, nothing is known about the quotes in front.
       const before = isLongLine(text, match.index, 300) ? '"' : lineBefore(text, match.index, 300);
       const end = match.index + matched.length;
+      const command = matched.replace(/\s(?:-R|--repo\b)[=\s]{0,20}(?:"[^"]*"|'[^']*'|[^\s"',]+)(?=\s)/gi, '');
       // Without "gh" in front, it can be a sentence.
-      if (!/^gh\b/i.test(matched) && !/['"]/.test(matched) && !IS_COMMAND_RE.test(text.slice(end, end + 500)) && !/(?:[$%]\{?\w+[}%]?["']?\s+|=\s*\(?\s*["']?|\balias\b.*)$/.test(before)) continue;
-      found = readGh(withoutKnown(text.slice(end, end + 2 * MAX_CALL)), 0, matched, before);
+      if (!/^gh\b/i.test(matched) && command === matched && !/['"]/.test(matched) && !IS_COMMAND_RE.test(text.slice(end, end + 500)) && !/(?:[$%]\{?\w+[}%]?["']?\s+|=\s*\(?\s*["']?|\balias\b.*)$/.test(before)) continue;
+      found = readGh(withoutKnown(text.slice(end, end + 2 * MAX_CALL)), 0, command, before);
       if (found === undefined && !isWhole) found = { name: null };
     } else found = readCall(text, match.index, matched);
     if (found !== undefined) starts.push({ ...found, offset: match.index });
