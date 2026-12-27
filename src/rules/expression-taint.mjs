@@ -771,10 +771,27 @@ function fileKey(word) {
   return staticWordText(word) ?? word.parts.map((part) => {
     if (part.kind === 'literal' && part.name === undefined) return part.text;
     if (part.kind === 'substitution' && part.tokens.length === 1 && part.tokens[0].type === 'word' && staticWordText(part.tokens[0]) === 'pwd') return '\u0000PWD\u0000';
-    // "${PWD%/*}" is another folder.
-    const changed = /^(?:PWD|HOME)$/.test(part.name) && part.arrayOperation === true && part.whenEmpty !== true;
+    // "${PWD%/*}" is another folder, and "${FILE%.txt}" is not the value of FILE.
+    const changed = /^(?:PWD|HOME)$/.test(part.name) ? part.arrayOperation === true && part.whenEmpty !== true : part.arrayOperation === true || (part.arraySubscript ?? null) !== null;
     return `\u0000${part.name ?? part.start}${changed ? '%' : ''}\u0000`;
   }).join('');
+}
+
+/** A name from `fileKey` that is the same for `"$FILE"` and `"${FILE%.txt}"`, as most of these are one file. */
+function looseName(name) {
+  return name.replace(/\u0000(?!(?:PWD|HOME)%)([A-Za-z_]\w*)%\u0000/g, '\u0000$1\u0000');
+}
+
+/** A name from `fileKey` with the value of each variable that surely has one fixed text. */
+function knownName(name, fixedValue) {
+  let room = MAX_PATH_LENGTH - name.length;
+  if (room < 0 || !name.includes('\u0000')) return name;
+  return name.replace(/\u0000(?!(?:PWD|HOME)\u0000)([A-Za-z_]\w*)\u0000/g, (key, variable) => {
+    // `${NAME:=word}` can still fill an empty one.
+    const value = fixedValue?.(variable) || key;
+    room -= value.length;
+    return room < 0 ? key : value;
+  });
 }
 
 /** A name from `fileKey` for a message, or null when it has more than plain characters. */
@@ -2325,13 +2342,16 @@ class WrittenFiles {
 
   /** The fixed text of a file, as pieces that point to the one before. */
   text(name) {
-    const path = this.path(name);
-    let files = this;
-    while (files !== null && !files.textByPath.has(path)) files = files.outer;
-    return files?.textByPath.get(path) ?? null;
+    for (const path of new Set([this.path(name), this.unresolved(name)])) {
+      let files = this;
+      while (files !== null && !files.textByPath.has(path)) files = files.outer;
+      if (files !== null) return files.textByPath.get(path);
+    }
+    return null;
   }
 
   setText(name, piece) {
+    this.textByPath.set(this.unresolved(name), piece);
     this.textByPath.set(this.path(name), piece);
   }
 
@@ -2348,7 +2368,15 @@ class WrittenFiles {
   }
 
   path(name) {
-    return filePath(this.folder.path, name, this.fixedValue);
+    return filePath(this.folder.path, looseName(knownName(name, this.fixedValue)), this.fixedValue);
+  }
+
+  /**
+   * The path with the variables as they are written. A write counts for this
+   * one as well, as the value is not known in each place that uses the file.
+   */
+  unresolved(name) {
+    return filePath(this.folder.path, looseName(name), this.fixedValue);
   }
 
   /**
@@ -2356,40 +2384,50 @@ class WrittenFiles {
    * can be another file, and so can a name behind a `cd` that may not have
    * run. Then an overwrite does not count for the other names of the file.
    */
-  doubt(name) {
+  doubt(written) {
+    const name = knownName(written, this.fixedValue);
     return /(?:^|\/)\.\.(?:\/|$)/.test(name) || (this.folder.unsure && !name.startsWith('/')) ? name : '';
   }
 
   /** The text of the file that a program run by its path starts. */
   run(name) {
-    return this.at(this.path(name));
+    const path = this.path(name);
+    const written = this.entry(this.unresolved(name));
+    // What was written to the same path is known there, also when it is gone again.
+    return written === undefined || written.path === path ? this.at(path) : strongerUse(this.at(path), written.use);
   }
 
   get(name) {
     const path = this.path(name);
-    const written = this.named(name);
-    const { use, kept } = this.entry(path) ?? {};
+    const written = this.named(looseName(name));
+    const kept = this.entry(path)?.kept;
+    const use = this.run(name);
     return written === undefined || (written.path === path && kept !== true) ? use : strongerUse(use, written.use);
   }
 
   set(name, use) {
     const path = this.path(name);
-    this.byName.set(name, { path, use });
-    const old = this.entry(path);
+    this.byName.set(looseName(name), { path, use });
     const doubt = this.doubt(name);
+    if (this.unresolved(name) !== path) this.setPath(this.unresolved(name), path, use, doubt);
+    this.setPath(path, path, use, doubt);
+  }
+
+  setPath(key, path, use, doubt) {
+    const old = this.entry(key);
     const replaces = old?.use === undefined || old.doubt === doubt;
     // If this may be another file, the names from before keep their text.
     const kept = (!replaces && use === undefined) || (old?.kept === true && doubt !== '');
-    this.byPath.set(path, replaces || use === undefined ? { use, doubt, kept } : { use: strongerUse(old.use, use), doubt: null, kept });
+    this.byPath.set(key, replaces || use === undefined ? { use, doubt, kept, path } : { use: strongerUse(old.use, use), doubt: null, kept, path });
   }
 
   /** Files outlive the substitution or the shell that wrote them. Whether that one ran is not known. */
   passOn(context) {
     if (!chargeAnalysisWork(context, this.byPath.size + this.textByPath.size)) return;
     for (const [path, piece] of this.textByPath) if (piece !== null) this.outer?.textByPath.set(path, piece);
-    for (const [path, { use, doubt }] of this.byPath) {
-      const old = this.outer?.entry(path);
-      if (use !== undefined) this.outer?.byPath.set(path, { use: strongerUse(old?.use, use), doubt: old?.use === undefined || old.doubt === doubt ? doubt : null, kept: old?.kept });
+    for (const [key, { use, doubt, path }] of this.byPath) {
+      const old = this.outer?.entry(key);
+      if (use !== undefined) this.outer?.byPath.set(key, { path, use: strongerUse(old?.use, use), doubt: old?.use === undefined || old.doubt === doubt ? doubt : null, kept: old?.kept });
     }
   }
 }
@@ -4355,7 +4393,7 @@ function leavesFilesAlone(command, words, isEmptied, writes, outputsOpen, contex
   const { candidates } = classification;
   const [candidate] = candidates;
   // It runs the emptied file, or the fixed text that is in there now.
-  const file = candidates.length === 1 ? runFile(words, candidate, writes) : null;
+  const file = candidates.length === 1 ? runFile(words, candidate, writes, context.fixedValue) : null;
   if (file !== null) return isEmptied(file);
   if (candidates.length > 1 || classification.identityCertain !== true) return false;
   if (candidate !== undefined) {
@@ -4999,7 +5037,7 @@ function functionsMove(commands) {
  * The name of the file that a command runs by its path, as in `./f.sh`, or
  * null. A name without a slash is looked up on PATH.
  */
-function runFile(words, { effectiveIndex }, writes) {
+function runFile(words, { effectiveIndex }, writes, fixedValue) {
   const word = words[effectiveIndex];
   if (word === undefined) return null;
   // A name with more than one value can stand for another file here.
@@ -5007,7 +5045,8 @@ function runFile(words, { effectiveIndex }, writes) {
     ? part.arrayOperation !== true && (part.arraySubscript ?? null) === null && (writes.names.get(part.name)?.count ?? 0) < 2
     : part.name === undefined));
   const name = fileKey(word);
-  if (!isPlain || !/^\u0000|\//.test(name)) return null;
+  // With another PATH, the value of "$FILE" can be found in this folder.
+  if (!isPlain || !/^\u0000|\//.test(writes.names.has('PATH') ? name : knownName(name, fixedValue))) return null;
   // `env -C DIR` starts it in another folder.
   return words.slice(0, effectiveIndex).some((before) => /^(?:-C|--chdir)/.test(staticWordText(before) ?? '')) ? null : name;
 }
@@ -5550,7 +5589,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (source.file !== undefined) analyzeWrittenScript(words, candidate.effectiveIndex, { name: source.file, index: source.index, direct: false }, preCommandState, events, context);
     }
 
-    const file = runFile(words, resolved, writes);
+    const file = runFile(words, resolved, writes, fixedValue);
     if (file !== null) analyzeWrittenScript(words, resolved.effectiveIndex, { name: file, index: resolved.effectiveIndex, direct: true }, preCommandState, events, context);
     const fileUse = file === null ? null : state.files.run(file);
     if (useRank(fileUse) === 3) {
