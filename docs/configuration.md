@@ -71,8 +71,9 @@ and internal errors still do.
 
 A scan is incomplete when a finding could be missing:
 
-- more than `maxFiles` files, which is 100,000 by default, more than 1 GB of text,
-  more than a million files and folders in total, or folders deeper than 32 levels
+- more than `maxFiles` files, which is 100,000 by default, more than a million files and
+  folders in total, or folders deeper than 32 levels
+- more text or more findings than fit into the memory, see below
 - a file or folder that cannot be read
 - a workflow, action, Dockerfile, Compose file, Kubernetes manifest, CircleCI config, agent
   instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
@@ -88,10 +89,18 @@ limit or put paths that you do not want to check into `exclude`. Files that
 are excluded, binary files and other large files do not make a scan incomplete.
 
 Security relevant files are read before all others, so `maxFiles` never hides
-them behind ordinary files. The texts of all files stay in memory during a scan.
-A `maxFiles` above 100,000 raises the limit for the text too, by 10 KB for each
-file, and Node.js may need more memory then, as in
-`NODE_OPTIONS=--max-old-space-size=8192`.
+them behind ordinary files.
+
+The texts of all files stay in memory during a scan. They may take 40 percent of the
+memory that Node.js allows itself, and at most 1 GB. A character takes one byte, or two
+in a file with any character outside Latin-1, such as an arrow or an emoji. By default
+Node.js often allows itself about 2 GB, which leaves more than 800 MB for text. When a
+scan reaches this limit (`text-limit`), put folders that need no check into `exclude`, or
+give Node.js more memory, as in `NODE_OPTIONS=--max-old-space-size=3072`. That is enough
+for 1 GB of text. A `maxFiles` above 100,000 raises the 1 GB, by 10 KB for each file.
+
+A report holds up to 300,000 findings, or fewer when Node.js has less than about 1.8 GB of
+memory. With more (`finding-scan-limit`), those with the lowest severity are left out first.
 
 Folders such as `node_modules`, `dist` and `vendor` are skipped. In a folder named
 `build` only Dockerfiles are read, at any depth, because such a folder can hold
