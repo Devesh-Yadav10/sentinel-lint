@@ -45,12 +45,6 @@ You need Node.js 18.18 or newer.
 npx sentinel-lint scan .
 ```
 
-> [!IMPORTANT]
-> npm still has version 0.13.0, which misses
-> [four ways to run untrusted text](https://github.com/draarivpatel-ui/sentinel-lint/security/advisories/GHSA-m8hm-4g35-mcqq).
-> Until 0.14.1 is there, run it from GitHub:
-> `npx github:draarivpatel-ui/sentinel-lint#v0.14.1 scan .`
-
 From a checkout, run `node bin/sentinel-lint.mjs scan .` instead.
 
 > [!WARNING]
@@ -77,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.14.1
+      - uses: draarivpatel-ui/sentinel-lint@v0.14.2
         with:
           fail-on: high
 ```
