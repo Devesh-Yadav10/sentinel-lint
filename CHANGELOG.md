@@ -4,18 +4,30 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-27
+
 ### Added
 
-- `sentinel-lint pin` looks up the commit behind the tag of each action that `actions/unpinned-action` reports and shows the change as a diff, as in `uses: owner/repo@<commit> # v4.2.2`. `--write` changes the files, `--branches` pins branches such as `main` too, and `--format json` gives a list for programs. It is the only command that uses the network: it asks `api.github.com`, or the server in `GITHUB_API_URL`, about the owner, repository and ref of each action and sends nothing else from the files. `GITHUB_TOKEN` or `GH_TOKEN` is optional. Scans stay offline.
+- `sentinel-lint pin` looks up the commit behind the tag of each action that `actions/unpinned-action` reports and shows the change as a diff, as in `uses: owner/repo@<commit> # v4.2.2`. `--write` changes the files, `--branches` pins branches such as `main` too, and `--format json` gives a list for programs. It is the only command that uses the network: it asks `api.github.com`, or the server in `GITHUB_API_URL`, about the owner, repository and ref of each action and sends nothing else from the files. `GITHUB_TOKEN` or `GH_TOKEN` is optional. The built-in rules never use the network.
 - `--format agent` names the exact `sentinel-lint pin` and `--fix` commands when they may repair findings in the report.
 
 ### Changed
 
 - `--format agent` prints the fix and the `explain` command of a rule once, at its first finding, so a long report is shorter.
-- `--fix` and `--fix-dry-run` leave findings alone that the file in `--baseline` knows. They were fixed too before. A line on stderr says how many were left. Run `--fix` without `--baseline` to clean them up. When a file has a new finding that equals a known one, all copies are repaired, or none if one of them cannot be.
+- `--fix` and `--fix-dry-run` leave findings alone that the file in `--baseline` knows. They were fixed too before. A line on stderr says how many were left. To look at them too, run `--fix` without `--baseline`. When a file has a new finding that equals a known one, all copies are repaired, or none if one of them cannot be.
 
 ### Fixed
 
+- `actions/expression-dataflow` follows a script file through a copy with `cat`, `sed`, `head`, `tail`, `sort`, `grep` or `install -m 444`, and through `cp`, `mv` or `install` into a folder, as in `cat a.txt > f.sh; bash f.sh` or `cp f.sh dir/; bash dir/f.sh`.
+- `actions/expression-dataflow` follows the files of a folder through `cp -r`, `cp -a`, `rsync -a` and `mv`, and a name with a star, as in `cp scripts/*.sh out/; bash out/f.sh`.
+- `actions/expression-dataflow` follows a value that `sed` puts into a script file, as in `sed -i "s|VERSION|$NAME|" deploy.sh; ./deploy.sh`.
+- `actions/expression-dataflow` looks behind programs that only start another one: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and `find -exec`, as in `timeout 5 bash -c "tool $NAME"` or `timeout 5 ./f.sh`.
+- `actions/expression-dataflow` reads the text that `printf` writes to a script file with a fixed format, as in `printf 'eval %s\n' '$NAME' > f.sh`.
+- `actions/expression-dataflow` no longer reports a script file that is emptied under a name from a variable, as in `: > "$file"`, or replaced by a script with fixed text, as in `cp safe.sh f.sh` or `cat safe.sh > f.sh`.
+- In cmd steps a caret at the end of a remark does not hide the next line, a block in a pipe is read again, as in `(echo %%NAME%%) | tool`, and a command behind `2>nul` is seen. `"%NAME:"=%"` is accepted where cmd only prints or stores the value outside a block `( )`, and `call echo %%NAME%%` anywhere, as long as nothing writes them to a file other than `GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_STEP_SUMMARY`. `call echo.%%NAME%%` is still reported, because it starts a program for some paths.
+- In PowerShell steps a parameter with `ValueFromRemainingArguments` gets only what the other parameters leave, so `Exec git tag $env:NAME` is accepted for a wrapper that runs `& $Exe @Rest`. `-Name -- $env:NAME` is followed. The values of `$table = @{ ... }` in `Func @table` go to the parameters with these names. A `@name` behind the work limit of the reader no longer ends the rule with an error.
+- `actions/script-injection` and the rules beside it no longer count files in a `vendor` folder as run because of a `find` that surely leaves the folder out, as in `find . -name vendor -prune -o -name '*.go' -print`, `find . -name '*.go' -not -path './vendor/*'` or `find . -name '*.go' | grep -v vendor`. Every other line with `find` and the folder still counts, and now `cd vendor` does too.
+- A finding of `actions/expression-dataflow` can stand at another line or have another message than in 0.15.0, for example behind `timeout`. With another message a baseline shows it as new. Write the baseline again after you have looked at it.
 - `--changed` on a system that tells `CI.yml` from `ci.yml` no longer counts one as changed because of the other.
 
 ## [0.15.0] - 2026-12-27
@@ -411,7 +423,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.0...v0.14.1
