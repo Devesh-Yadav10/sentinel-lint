@@ -74,7 +74,9 @@ value. `./deploy.sh ${{ inputs.tag }} "$TITLE"` keeps the severity although the
 quotes are right. Known are:
 
 - every `${{ }}` whose value is known by the list above
-- a variable from the `env:` around the step, by the same rules
+- a variable from the `env:` around the step, by the same rules, when the script does
+  not run another file first that can change it, as `. ./vars.sh`, `call vars.cmd` and
+  every `.ps1` file can
 - variables that the runner sets, such as `GITHUB_SHA`, `RUNNER_TEMP` and `HOME`, but
   not `GITHUB_HEAD_REF` or `GITHUB_EVENT_PATH`
 - a variable that the script itself surely set before, from known text only

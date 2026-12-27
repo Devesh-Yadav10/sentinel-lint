@@ -163,7 +163,7 @@ const LARGE_INPUTS = {
   'many names that a script sets': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: a\n      - env: {A: "${'${{ inputs.a }}'}"}\n        run: |\n${numbered((i) => `          a${i}[b=$c${i}; eval $A $d${i}\n`, HALF / 30)}`],
   'many lists of words': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\nx: [${lines('[gh, workflow, run, a], ')}]\n`],
   'many copies written to GITHUB_ENV': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: |\n${lines('          X=a; echo "${{ inputs.a }}$X" >> $GITHUB_ENV\n')}`],
-  ...Object.fromEntries([['braces', '${'], ['lists', 'a=('], ['blocks', '{ '], ['tests', '[[ '], ['quotes', '\n"'], ['commands', '$(echo '], ['loops', 'do ']].map(([name, part]) => [
+  ...Object.fromEntries([['braces', '${'], ['lists', 'a=('], ['lists in a line', '=(a'], ['blocks', '{ '], ['tests', '[[ '], ['quotes', '\n"'], ['commands', '$(echo '], ['loops', 'do ']].map(([name, part]) => [
     `an input beside ${name} that never close`, [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: |\n          echo \${{ inputs.a }}\n          ${lines(part.replace('\n', '\n          '), HALF / part.length)}\n`],
   ])),
   'many env for one script': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - env: {${numbered((i) => `T${i}: "${'${{ inputs.a }}'}", U${i}: "${'${{ steps.a.outputs.b }}'}", `, HALF / 80)}}\n        run: |\n          ${lines('A="$T1 $U1"; eval $A;', HALF / 9)}\n`],

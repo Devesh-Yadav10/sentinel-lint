@@ -35,7 +35,7 @@ const OTHER_TEXT_RE = new RegExp([
   /\b(?:environ|ENVIRON|getenv|getline)\b|\bprocess\.env\b|\bENV[[{]|%ENV\b/,
   /(?<![\w.$-])env(?![\w-])/,
   /(?<![\w./$-])(?:printenv|envsubst|source|read|mapfile|readarray|select|getopts|compgen|coproc|let)(?![\w./=:-])/,
-  /(?:^|[;|&({"'`!]|\b(?:then|do|else))[ \t]*\.[ \t]/,
+  /(?:^|[;|&({`!]|\b(?:then|do|else|if|elif|while|until|time|command|builtin)[ \t])[ \t]*["'\\]?\.["']?[ \t]/,
   /\b(?:declare|local|typeset|export|readonly)[ \t]+-\w*[inp]/,
 ].map(({ source }) => source).join('|'), 'm');
 // A program that runs what an earlier one prints, and another shell with its own way to read a variable.
@@ -70,6 +70,8 @@ function isHarmlessOutput(command) {
   if (/[<>;&\n`]|\|\|/.test(command) || OTHER_TEXT_RE.test(command)) return false;
   const words = splitWords(command.replace(/\|/g, ' | '));
   if (words === null || words.length === 0 || words.some((word) => /[*?[]/.test(word.replace(/'[^']*'|"[^"]*"/g, '')))) return false;
+  // A quoted star is one again when the output stands somewhere without quotes.
+  if (/[*?[]/.test(command.split('|', 1)[0])) return false;
   let start = 0;
   for (let index = 0; index <= words.length; index += 1) {
     if (index < words.length && words[index] !== '|') continue;
@@ -100,10 +102,13 @@ function withoutComments(text) {
   return text.replace(/'[^']*'|"(?:[^"\\]|\\[^])*"|\\[^]|\$\{[^}\n]{0,200}\}|(?<![^\s;&|()])#[^\n]*/g, (part) => (part.startsWith('#') ? '' : part));
 }
 
-/** True when a loop or a list takes the names of files. */
+/** True when a loop, a list or a variable takes the names of files, now or where it is used without quotes. */
 function namesFiles(text) {
   const inList = text.split('=(').slice(1).some((list) => /[*?]/.test(list.split(')', 1)[0]));
   return inList || text.split(/[\n;]/).some((command) => {
+    const plain = command.replace(/\$\{\w{1,200}[%#/][^}]{0,200}\}|\$[?*]/g, '');
+    const value = /(?:^|[\s&|({])(?:\w{1,200}\+?=|set[ \t])/.exec(plain);
+    if (value !== null && /[*?]/.test(plain.slice(value.index))) return true;
     const loop = /\bfor[ \t]+\w+[ \t]+in[ \t]/.exec(command);
     return loop !== null && /[*?[]/.test(command.slice(loop.index).replace(/\$\{[^}]{0,200}\}/g, ''));
   });
@@ -311,7 +316,13 @@ const POWERSHELL_TEXT_RE = /^(?:\s|"(?:[^"`]|`[^])*"|'[^']*'|[\d.]|\$(?:env:)?\w
 function readPowerShell(text) {
   const code = /@["']/.test(text) ? text : text.replace(COMMENT_LINE_RE, '');
   if (RUNS_OUTPUT_RE.test(code) || /\$\(|\]::|(?<!`)&\s*\{|[=(|;{]\s*(?:Get-|Read-|Receive-|Import-|Invoke-|ConvertFrom-)|\(\s*[A-Za-z][\w.\\/-]*(?:\s|\))/i.test(code)) return { other: 'the output of a command' };
-  if (/\benv:(?!\w)|\benv:\w*\*|GetEnvironmentVariable|\benvironment\b|(?<![\w$:])env:|<#|\$\w+\s+in\b|Variable\b|\$\uE000|\$\{\uE000/i.test(code.replace(/\$\{?env:/gi, '$ '))) return { other: 'text that is not followed' };
+  if (/\benv:(?!\w)|\benv:\w*\*|GetEnvironmentVariable|\benvironment\b|(?<![\w$:])env:|<#|\$\w+\s+in\b|Variable\b|\s-[oepwi]v\b|\bsv\s|\bImport-Module\b|(?:^|[\n;{}(|=&])[ \t]*\.\s|\$\uE000|\$\{\uE000/i.test(code.replace(/\$\{?env:/gi, '$ '))) return { other: 'text that is not followed' };
+  // Whatever a variable gets has to be plain text, also one from the env: of the step.
+  for (const line of text.split(/[\n;]/)) {
+    const found = /\$\{?[\w:]+\}?(?:\[[^\]]{0,200}\]|\.\w+)*\s*[-+*/%?]*=(?!=)/.exec(line);
+    const value = found === null ? null : line.slice(found.index + found[0].length);
+    if (value !== null && (value.trim() === '' || !POWERSHELL_TEXT_RE.test(value))) return { other: 'the output of a command' };
+  }
   const reads = [];
   for (const match of text.matchAll(/\$\{?env:(\w+)/gi)) reads.push({ name: match[1], at: match.index });
   const assigned = new Map();
@@ -324,17 +335,16 @@ function readPowerShell(text) {
       const isPlain = text.slice(lineStart, match.index).trim() === '' && !/[{}]/.test(text.slice(0, match.index).replace(/\$\{\w+\}/g, '')) && /^\s*=/.test(value) && POWERSHELL_TEXT_RE.test(value.replace(/^\s*=/, '')) && !new RegExp(`\\$\\{?${name}\\b`, 'i').test(value);
       if (!isPlain) return { other: `the variable "${match[1]}"` };
       assigned.set(name, true);
-    } else if (/^\s*[-+*/]?=(?!=)/.test(text.slice(match.index + match[0].length, match.index + match[0].length + 20))) {
-      const [value] = /^[^\n;]*/.exec(text.slice(match.index + match[0].length).replace(/^\s*[-+*/]?=/, ''));
-      if (!POWERSHELL_TEXT_RE.test(value)) return { other: `the variable "${match[1]}"` };
     }
   }
-  return { reads, assigned: new Map(), ignoresCase: true, isFixed: (name) => FIXED_VARIABLES.has(name.toUpperCase()) };
+  // A script file runs in the same process, so it can change every variable for the lines behind it.
+  const file = /\.ps1\b[^\n;]*/i.exec(code);
+  return { reads, changedFrom: file === null ? Infinity : text.indexOf(file[0]) + file[0].length, assigned: new Map(), ignoresCase: true, isFixed: (name) => FIXED_VARIABLES.has(name.toUpperCase()) };
 }
 
 /** The same for cmd. */
 function readCmd(text) {
-  if (RUNS_OUTPUT_RE.test(text) || /%%[A-Za-z~]|%\uE000|!\uE000|\bset\s+"?\/p\b|\bfor\s+\/f\b/i.test(text)) return { other: 'text that is not followed' };
+  if (RUNS_OUTPUT_RE.test(text) || /%%[A-Za-z~]|%\uE000|!\uE000|\bset\s*"?\/p\b|\bcall\s+(?!:)|\bfor\s+\/f\b/i.test(text)) return { other: 'text that is not followed' };
   const reads = [];
   for (const match of text.matchAll(/%([^%\n:]+)(?::[^%\n]*)?%|!([^!\n:]+)(?::[^!\n]*)?!/g)) reads.push({ name: match[1] ?? match[2], at: match.index });
   const assigned = new Map();
@@ -383,7 +393,7 @@ function readScript(node, script, reader) {
  * @param {(source: object) => boolean} isKnown Judges the source of an expression or an `env:` value.
  */
 export function unknownSource({ node, script, scope, reader }, isKnown) {
-  const { expressions, words, other, reads = [], assigned, ignoresCase = false, isFixed } = readScript(node, script, reader);
+  const { expressions, words, other, reads = [], changedFrom = Infinity, assigned, ignoresCase = false, isFixed } = readScript(node, script, reader);
   for (const { text } of expressions) if (!isKnown(describeExpression(text, scope))) return { expression: text };
   // By any other way to read a variable, its name stands somewhere in the script.
   const named = new Set(reads.map(({ name }) => name.toLowerCase()));
@@ -396,7 +406,7 @@ export function unknownSource({ node, script, scope, reader }, isKnown) {
     if (assigned.get(ignoresCase ? name.toUpperCase() : name)?.some(([start, end]) => at >= start && at < end)) continue;
     const declared = scope.get(name.toLowerCase());
     const isDeclared = declared !== undefined && (ignoresCase || declared.spellings.includes(name));
-    if (declared === undefined ? isFixed(name) : isDeclared && isKnown(declared) && !scope.isReplaceable(name.toLowerCase())) continue;
+    if (declared === undefined ? isFixed(name) : isDeclared && at < changedFrom && isKnown(declared) && !scope.isReplaceable(name.toLowerCase())) continue;
     return `the variable "${name}"`;
   }
   return null;
