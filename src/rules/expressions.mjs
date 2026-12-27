@@ -146,6 +146,7 @@ class EnvScope {
     this.unknown = parent !== null && parent.unknown;
     // Names of matrix keys with a value that is not followed, or true for all.
     this.unknownMatrix = parent === null ? true : parent.unknownMatrix;
+    this.runnerRewritten = parent?.runnerRewritten ?? false;
   }
 
   get(name) {
@@ -571,9 +572,11 @@ export function findExpressions(text) {
 }
 
 /** Scope behind the first step of a job. Through GITHUB_ENV that step can replace every env value from outside a step. */
-export function withEnvWrites(parent) {
+export function withEnvWrites(parent, rewritesRunner = false) {
   const scope = new EnvScope(parent);
   scope.writesEnv = true;
+  // Names such as PATH and HOME can have other text as well.
+  scope.runnerRewritten = rewritesRunner;
   return scope;
 }
 

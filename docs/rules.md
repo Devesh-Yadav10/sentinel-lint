@@ -78,17 +78,20 @@ quotes are right. Known are:
   not run another file first that can change it, as `. ./vars.sh`, `call vars.cmd` and
   every `.ps1` file can
 - variables that the runner sets, such as `GITHUB_SHA`, `RUNNER_TEMP` and `HOME`, but
-  not `GITHUB_HEAD_REF` or `GITHUB_EVENT_PATH`
+  not `GITHUB_HEAD_REF` or `GITHUB_EVENT_PATH`. Names such as `HOME` and `PATH` stop
+  being known when an earlier step of the job writes more than fixed text to
+  `GITHUB_ENV` or `GITHUB_PATH`, and they are not known in an action
 - a variable that the script itself surely set before, from known text only
 - the output of a command such as `date` or `echo "$NAME" | tr a-z A-Z`, which prints
   only what it was given, and of `git rev-parse HEAD`
 
 The output of any other command is not known, and neither is what this reader does
-not understand. JavaScript, Python and other languages are not followed, so a finding
-there keeps its severity, also in `actions/github-script-injection`.
+not understand, such as a group `{ ... } >> "$GITHUB_ENV"`. JavaScript, Python and
+other languages are not followed, so a finding there keeps its severity, also in
+`actions/github-script-injection`.
 
 Four things are not looked at. A program or file that the script starts can get text
-by itself, for example the title from an API. Another repository can call a reusable
+by itself, for example the title from an API, or set `PATH` for later steps. Another repository can call a reusable
 workflow that is also called here, and it can start a workflow here with a token. The
 scanner only sees this one. A program that is installed or downloaded can start a
 workflow as well, also one in `node_modules` or another folder of a tool. And a script

@@ -175,6 +175,11 @@ test('a script in a place that is not scanned can start a workflow too', async (
   for (const config of [{ exclude: ['scripts/**'] }, { exclude: ['**/go.sh'] }, { include: ['.github/**'] }, { maxFileSize: 1000 }]) {
     assert.match(await severity({ 'scripts/go.sh': `${'# a long comment\n'.repeat(100)}${START}` }, config), /^critical .*scripts\/go\.sh:101 can start/, JSON.stringify(config));
   }
+  // A file that only a wildcard names.
+  const helper = 'subprocess.run(["gh", "workflow", "run", "deploy.yml", "-f", "target=" + sys.argv[1]])\n';
+  const comment = (run) => ({ 'vendor/dispatch.py': helper, '.github/workflows/c.yml': flow(`run: |\n          ${run}`) });
+  for (const run of ['python3 vendor/*.py "$BODY"', 'for f in ./vendor/*.py; do "$f" "$BODY"; done', 'vendor/*.py "$BODY"', 'find vendor -name "*.py" -exec python3 {} "$BODY" \\;']) assert.match(await severity(comment(run)), /^critical .*vendor\/dispatch\.py:1 can start/, run);
+  assert.match(await severity(comment('echo hi # not vendor/**')), /^warning/);
   // No start, a library that nothing runs, or copies of dependencies.
   const library = 'func (s *ActionsService) CreateWorkflowDispatchEventByID(ctx context.Context) {}\n';
   for (const tree of [{ 'build/go.sh': 'make\n' }, { 'dist/README.md': START }, { 'vendor/github.com/google/go-github/actions_workflows.go': library }, { 'node_modules/x/go.sh': START }, { 'build/a.o': Buffer.concat([Buffer.alloc(9), Buffer.from(START)]) }]) {

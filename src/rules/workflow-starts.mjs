@@ -344,11 +344,19 @@ function startByAction(call, file) {
   return { name: key !== undefined && FIXED_NAME_RE.test(key.value.trim()) ? key.value.trim() : null, file, line: call.line, column: call.column };
 }
 
+const RUNS_FILES_RE = /\b(?:python[\d.]{0,8}|node|deno|bun|tsx|ruby|perl|php|(?:ba|z|k)?sh|source|exec|run:?|in|xargs|parallel)\s|(?:^|[;&|])[ \t]*(?:\.\/)?(?:[\w.-]+\/)?$/;
+
+/** True when a program or a loop takes files of a vendor folder by a wildcard, as in `python3 vendor/*.py`, or `find vendor`. */
+function runsVendorFiles(text) {
+  for (const { index } of text.matchAll(/\bvendor\/[^\s"'`;|&]{0,200}[*?[{]/g)) if (RUNS_FILES_RE.test(lineBefore(text, index, 200))) return true;
+  return text.includes('vendor') && text.split('\n').some((line) => /\bfind\s.*\bvendor\b/.test(line));
+}
+
 /** A copied library in a vendor folder can offer to start a workflow. Only a file that something names is run. */
-function isLibrary({ path, text }, files) {
+function isLibrary({ path, text }, files, byWildcard) {
   if (!/(?:^|\/)vendor\//.test(path) || text.startsWith('#!') || /\.(?:(?:ba|z|k)?sh|ps1|bat|cmd)$/i.test(path)) return false;
   const name = path.slice(path.lastIndexOf('/') + 1);
-  return !files.some((file) => file.text.includes(name));
+  return !byWildcard() && !files.some((file) => file.text.includes(name));
 }
 
 /**
@@ -362,7 +370,9 @@ function isLibrary({ path, text }, files) {
 export function findWorkflowStarts(files, workflows, models, unscanned = []) {
   const reached = new Map();
   if (workflows.size === 0) return reached;
-  const starts = [...files, ...unscanned.filter((file) => !isLibrary(file, files))].flatMap((file) => startsInFile(file, models));
+  let wildcard = null;
+  const byWildcard = () => (wildcard ??= files.some(({ text }) => runsVendorFiles(text)));
+  const starts = [...files, ...unscanned.filter((file) => !isLibrary(file, files, byWildcard))].flatMap((file) => startsInFile(file, models));
   for (const [file, model] of models) for (const call of model.calls) starts.push(startByAction(call, file));
 
   const names = new Map();

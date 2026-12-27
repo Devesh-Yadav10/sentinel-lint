@@ -251,6 +251,21 @@ function readDeclaredInputTypes(triggerNode) {
   return types;
 }
 
+const RUNNER_FILE_RE = /GITHUB_(?:ENV|PATH)\b|\bgithub\.(?:env|path)\b|::(?:set-env|add-path)\b|\b(?:exportVariable|addPath)\b/;
+// One line that prints fixed text to such a file, as in `echo "$HOME/.local/bin" >> "$GITHUB_PATH"`.
+const FIXED_LINE_RE = /^\s*(?:echo\s+)?(?:"(?:[^"$`%\\;|&]|\$(?:HOME|GITHUB_WORKSPACE|RUNNER_TEMP)\b)*"|(?:[\w=./:-]|\$(?:HOME|GITHUB_WORKSPACE|RUNNER_TEMP)\b)+)\s*>>\s*(?:"\$GITHUB_(?:ENV|PATH)"|\$(?:env:)?GITHUB_(?:ENV|PATH))\s*$/;
+const rewriting = new WeakMap();
+
+/** True when a step writes more than fixed text to the files that set variables and PATH for later steps. */
+function rewritesRunnerNames(step) {
+  const texts = step.with.filter(({ name }) => name.toLowerCase() === 'script').map(({ value }) => value);
+  if (texts.some((text) => RUNNER_FILE_RE.test(text))) return true;
+  return step.runNodes.some((node) => {
+    if (!rewriting.has(node)) rewriting.set(node, RUNNER_FILE_RE.test(node.value) && node.value.split('\n').some((line) => RUNNER_FILE_RE.test(line) && !FIXED_LINE_RE.test(line)));
+    return rewriting.get(node);
+  });
+}
+
 /**
  * Default values below `inputs`, named after their input. `take` counts a value
  * that an alias repeats and returns false when there are too many.
@@ -553,7 +568,8 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
         if (step === null) continue;
         steps.push(step);
         // Any step, action or program can set variables for the steps behind it.
-        if (scope === context.scope) scope = withEnvWrites(scope);
+        const rewrites = !scope.runnerRewritten && rewritesRunnerNames(step);
+        if (scope === context.scope || rewrites) scope = withEnvWrites(context.scope, rewrites || scope.runnerRewritten);
       }
     }
   }
@@ -617,7 +633,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     }
     for (const name of mapEntries(root, 'name')) names.push(scalarText(scalarNode(name.value)) ?? '');
     // The variables of the job that uses an action are visible in its steps.
-    for (const runs of mapEntries(root, 'runs')) addSteps(mapEntries(runs.value, 'steps'), { workflowShell, scope: withEnvWrites(scope) });
+    for (const runs of mapEntries(root, 'runs')) addSteps(mapEntries(runs.value, 'steps'), { workflowShell, scope: withEnvWrites(scope, true) });
     addSteps(mapEntries(root, 'steps'), { workflowShell, scope });
   }
 

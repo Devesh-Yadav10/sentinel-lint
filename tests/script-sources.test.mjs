@@ -81,7 +81,10 @@ const READS = [
   'if [ -n "$C" ]; then\n  B=1\n  (cd x)\nfi\neval "$A $B"', 'case $C in\n  x)\n    case $C in x) B=1 ;; *) B=2 ;; esac\nesac\neval "$A $B"', 'export -a B=1\neval "$A $B"', 'readonly B\nB=1\neval "$A $B"', 'local B=1\neval "$A $B"', 'declare -a B=1\neval "$A $B"', 'if [ -n "$C" ]; then B=1; else B=2; fi &\neval "$A $B"',
   'cat <<E\nB=1\nE\neval "$A $B"', '# B=1\neval "$A $B"', 'eval "$A $B"\nB=1', 'B=1\nread -r B < x\neval "$A $B"', 'B=1\nif ! read -r B; then :; fi\neval "$A $B"', 'B=1\n. ./vars\neval "$A $B"', 'B=1\nsource vars.sh\neval "$A $B"',
   'cat title.txt >> "$GITHUB_ENV"\neval "$A"', 'echo a; cat title.txt >> "$GITHUB_ENV"\neval "$A"', 'echo a && cat title.txt >> $GITHUB_ENV\neval "$A"', '{\n  echo a\n  if [ -n "$C" ]; then cat title.txt; fi\n} >> "$GITHUB_ENV"\neval "$A"', '{ echo a; } | cat - title.txt >> "$GITHUB_ENV"\neval "$A"',
+  // A group is not read, whatever is in it.
+  "{\n  echo 'NOTES<<EOF'\n  # Don't trim the description\n  gh pr view 1 --json body -q .body\n  echo 'EOF'\n} >> \"$GITHUB_ENV\"\neval \"$A\"", "{\n  cat <<'E'\n[Docs](url) for what's new\nE\n  gh pr view 1\n  echo 'x'\n} >> \"$GITHUB_ENV\"\neval \"$A\"", '{ echo "K=1"; } >> "$GITHUB_ENV"\neval "$A"', "echo a # don't\ncat title.txt >> \"$GITHUB_ENV\"\neval \"$A\" # '",
   'cat title.txt >> ${{ github.env }}\neval "$A"', "X=$'\\''$B\neval \"$A $X\"", "IFS=$'\\n'; X=\"$B\"\neval \"$A $X\"", "echo \"$C\" | grep -q 'x$'; X=$B # it's\neval \"$A $X\"", 'echo "from env" | sh\neval "$A"', 'echo "x"; env\neval "$A"', "eval \"$A $(echo x | awk -fprog title.txt)\"", 'eval "$A $(echo x | grep -ex title.txt)"', 'eval "$A $(date -uf title.txt)"', 'eval "$A $(/usr/bin/printenv B)"',
+  '. ./vars.sh\neval "$A $HOME"', 'read -r PATH < x\neval "$A $PATH"', 'PATH=$B\neval "$A $PATH"', 'PATH="$(cat x):$PATH"\neval "$A $PATH"',
   'if . ./vars; then eval "$A $C"; fi', 'command . ./vars\neval "$A $C"', '"." ./vars\neval "$A $C"', 'X=*.txt\neval "$A $X"', "X='*'\neval \"$A $X\"", 'set -- *\neval "$A $1"', "eval \"$A $(echo '*')\"",
   'B=1\nfor B in *.txt; do eval "$A $B"; done', 'B=1\nmapfile B < x\neval "$A $B"', 'eval "$A $(printenv B)"', 'eval "$A $(env)"', 'env | grep B; eval "$A"', 'X=B; eval "$A ${!X}"', 'eval "$A $(git log -1 --format=%s)"', 'eval "$A `git log -1`"',
   'eval "$A $(cat title.txt)"', 'eval "$A $(< title.txt)"', 'eval "$A $(jq -r .title "$GITHUB_EVENT_PATH")"', 'eval "$A $GITHUB_HEAD_REF"', 'eval "$A $GITHUB_EVENT_PATH"', 'eval "$A $SET_BY_AN_EARLIER_STEP"', 'cat x.txt | sh; eval "$A"',
@@ -93,10 +96,10 @@ const READS_POWERSHELL = [
   '$e = Get-Content $env:GITHUB_EVENT_PATH | ConvertFrom-Json\niex "$env:A $($e.comment.body)"', '$x = Get-Content title.txt\niex "$env:A $x"', '$x = "a"\n$x = git log -1\niex "$env:A $x"', 'iex ("{0} {1}" -f $env:A, (Get-Item env:B).Value)',
   'iex ($env:A + [Environment]::GetEnvironmentVariable("B"))', 'iex ($env:A + [IO.File]::ReadAllText("title.txt"))', 'if ($env:C) { $x = 1 }\niex "$env:A $x"', 'foreach ($x in dir) { iex "$env:A $x" }', 'iex "$env:A $env:SET_BY_AN_EARLIER_STEP"', 'Get-Content x.txt | iex\niex $env:A',
   'gc title.txt | Out-File -Append $env:GITHUB_ENV\niex $env:A', 'gh pr view >> $env:GITHUB_ENV\niex $env:A', '$script:x = gh pr view\niex "$env:A $script:x"', '$o = "a"\n$o.x = gh pr view\niex "$env:A $($o.x)"', '$x = $a1 + $a2 | Out-String\niex "$env:A $x"',
-  './vars.ps1; iex $env:A', '. ./vars.ps1\niex "$env:A $env:C"', '$x = "a"\n. ./vars.ps1\niex "$env:A $x"', './vars.ps1\niex "$env:A $env:C"', '$env:C = git describe\niex "$env:A $env:C"', '$x = "a"\ngc title.txt -ov x\niex "$env:A $x"', '$x = "a"\nImport-Module ./vars.psm1\niex "$env:A $x"',
+  './vars.ps1; iex $env:A', './vars.ps1\niex "$env:A $env:PATH"', './vars.ps1\niex "$env:A $env:GITHUB_SHA"', '. ./vars.ps1\niex "$env:A $env:HOME"', '. ./vars.ps1\niex "$env:A $env:C"', '$x = "a"\n. ./vars.ps1\niex "$env:A $x"', './vars.ps1\niex "$env:A $env:C"', '$env:C = git describe\niex "$env:A $env:C"', '$x = "a"\ngc title.txt -ov x\niex "$env:A $x"', '$x = "a"\nImport-Module ./vars.psm1\niex "$env:A $x"',
 ];
 const READS_CMD = [
-  'type title.txt>>%GITHUB_ENV%\necho %A%', 'echo a & type title.txt >> "%GITHUB_ENV%"\necho %A%',   'call vars.cmd\necho %A% %C%', 'set/p C=<title.txt\necho %A% %C%',   'echo %A% %B%', 'echo %A% %b%', 'for %%f in (a b) do echo %A% %B%', 'echo %A% %B:~0,50%', 'echo %A% %b:"=%', 'set C=%B%\necho %A% %C%', 'set B=%B% x\necho %A% %B%', 'if x==y set B=1\necho %A% %B%', 'echo %A% %SET_BY_AN_EARLIER_STEP%', 'echo %A% %GITHUB_HEAD_REF%',
+  'type title.txt>>%GITHUB_ENV%\necho %A%', 'echo a & type title.txt >> "%GITHUB_ENV%"\necho %A%',   'call vars.cmd\necho %A% %C%', 'call vars.cmd\necho %A% %PATH%', 'set PATH=%B%\necho %A% %PATH%', 'set/p C=<title.txt\necho %A% %C%',   'echo %A% %B%', 'echo %A% %b%', 'for %%f in (a b) do echo %A% %B%', 'echo %A% %B:~0,50%', 'echo %A% %b:"=%', 'set C=%B%\necho %A% %C%', 'set B=%B% x\necho %A% %B%', 'if x==y set B=1\necho %A% %B%', 'echo %A% %SET_BY_AN_EARLIER_STEP%', 'echo %A% %GITHUB_HEAD_REF%',
   'for /f %%i in (title.txt) do echo %A% %%i', 'set /p X=<title.txt\necho %A% %X%', 'setlocal EnableDelayedExpansion\ncmd /c x !B! !A!', 'if x==y (\nset B=1\n)\necho %A% %B%', 'goto x\nset B=1\n:x\necho %A% %B%', 'type title.txt | cmd\necho %A%',
 ];
 const inShell = (shell, scripts) => scripts.map((script) => ({ script, shell }));
@@ -139,11 +142,33 @@ test('a script in another language, or in a shell that an expression picks, keep
   await all(t, [{ script: `print("${INPUT}")`, shell: 'python' }, { script: `./x ${INPUT}`, shell: '${{ matrix.os }}' }, { script: `console.log("${INPUT}")`, isJavaScript: true }], {}, isKept);
 });
 
+test('a name such as PATH is known until an earlier step can change it', async (t) => {
+  const job = (...before) => `on:\n  workflow_dispatch:\n    inputs:\n      flags: {type: string}\n  issue_comment:\npermissions: {}\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n${before.join('')}      - env:\n          FLAGS: \${{ inputs.flags }}\n        run: eval "./notify.sh $FLAGS $PATH $HOME"\n`;
+  const run = (script) => `      - env:\n          BODY: \${{ github.event.comment.body }}\n        run: |\n          ${script.replace(/\n/g, '\n          ')}\n`;
+  const last = async (...before) => byRule(await scanTree(t, { '.github/workflows/a.yml': job(...before) }), DATAFLOW).at(-1);
+  const unread = ['echo "PATH=$BODY" >> "$GITHUB_ENV"', 'echo "$BODY" >> $GITHUB_PATH', 'printf "HOME=%s" x >> "$GITHUB_ENV"', '{ echo "A=1"; ./x; } >> "$GITHUB_ENV"', 'python3 set.py "$GITHUB_ENV"', 'echo "A=${{ steps.a.outputs.b }}" >> "$GITHUB_ENV"', 'echo hi >> ${{ github.env }}', 'echo a >> "$GITHUB_ENV"; ./x >> "$GITHUB_ENV"'];
+  for (const script of unread) {
+    const found = await last(run(script), run('echo hi'));
+    assert.equal(found.severity, 'error', script);
+    assert.equal(found.note, 'Not known who writes all of this script: it uses the variable "PATH".', script);
+  }
+  assert.equal((await last("      - uses: actions/github-script@v7\n        with:\n          script: core.exportVariable('PATH', context.payload.comment.body)\n")).severity, 'error');
+  for (const script of ['echo hi', 'echo "$HOME/.local/bin" >> "$GITHUB_PATH"', 'echo "A=1" >> $GITHUB_ENV', 'echo $HOME/bin >> $GITHUB_PATH']) assert.equal((await last(run(script))).severity, 'warning', script);
+  assert.equal((await last()).severity, 'warning');
+});
+
+test('a PowerShell script that runs no command gets a true note', async (t) => {
+  for (const script of ['$v = "1.0" # comment\niex $env:A', '$h = @{}\niex $env:A']) {
+    const [[found]] = await findings(t, [{ script, shell: 'pwsh' }], { where: 'none' });
+    assert.equal(found.note, 'Not known who writes all of this script: it uses a value that is not followed.', script);
+  }
+});
+
 test('scripts that use only known text are warnings', async (t) => {
   await all(t, [
     'eval "$A"', 'eval "$A $C $GITHUB_SHA $RUNNER_TEMP $HOME"', 'X="v$A"\neval "$X"', 'X=1; X="$X $A"; eval "$X"', 'if [ -n "$C" ]; then X=1; else X="$A"; fi\neval "$X"', 'for f in a b; do ./x $A "$f"; done',
     'case "$C" in\n  a) X=1 ;;\n  *) X="$A" ;;\nesac\neval "$X"', 'eval "$A $(date +%Y%m%d)"', 'eval "$A $(git rev-parse --short HEAD)"', "eval \"$A $(echo \"$C\" | tr a-z A-Z | cut -d ' ' -f 1)\"", 'case $C in x) X=1 ;; *) X=2 ;; esac\neval "$A $X"', "X=\"$A\"\nif ! echo \"$X\" | grep -Eq '^[0-9]+\\.[0-9]+$'; then\n  exit 1\nfi\neval \"tag v$X\"", "set -e\nIFS=$'\\n\\t'\nX=\"$A\"\neval \"$X\"", "X=$'a\\'b'$A\neval \"$X\"", 'X="$A" # it is known\neval "$X"', 'echo "Released $A from source, read the env"\neval "$A"',
-    '{ echo "K=$A"; echo "L=1"; } >> "$GITHUB_ENV"\neval "$A"', '{\n  echo "K=$A"\n  if [ -n "$C" ]; then\n    printf "%s\\n" "L=1; M=2"\n  fi\n} >> $GITHUB_ENV\neval "$A"', 'X=$(echo "$C")-$(basename "$A")x\neval "$X"', 'export X=1 Y=2\neval "$A $X $Y"', './x $A # $NOT_SET, as in $(git log)',
+    'echo "K=$A" >> "$GITHUB_ENV"\neval "$A"', 'X=$(echo "$C")-$(basename "$A")x\neval "$X"', 'export X=1 Y=2\neval "$A $X $Y"', './x $A # $NOT_SET, as in $(git log)',
     'f() {\n  ./x $A "$1"\n}\nf "$C"', 'args=(--tag $A)\neval "${args[@]}"', 'set -euo pipefail\nif [[ -z "$C" ]]; then exit 1; fi\n./x $A', 'X=$((GITHUB_RUN_NUMBER + 1))\neval "$A $X"', 'cat <<E >> "$GITHUB_ENV"\nK=$A\nE\neval "$A"',
     ...inShell('pwsh', ['iex $env:A', '$x = "tool $env:A"; iex $x', '& $env:a', 'iex $env:A; ./build.ps1 "$env:C"', '$x = "a"\n$y = $env:A\niex "$x $y $env:C $env:GITHUB_SHA"', '"K=$env:A" | Out-File -Append $env:GITHUB_ENV\niex $env:A', '$x = "a"\n$y1 = $x + "b" + 12.5\niex "$env:A $y1"']),
     ...inShell('cmd', ['echo %A%', 'echo %a% %C% %GITHUB_SHA% %CD%', 'set "X=%A%"\necho %X%', 'set X=1\necho %A% %X:~0,1%', 'echo K=%A%>>%GITHUB_ENV%\necho %A%']),

@@ -118,31 +118,12 @@ function namesFiles(text) {
 const withoutMessages = (text) => text.replace(/^([ \t]*echo[ \t]+)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*')(?=[ \t]*(?:;|$))/gm, '$1');
 
 const RUNNER_FILE_RE = /GITHUB_(?:ENV|PATH)\b|>[ \t]*["']?\uE000/;
-const PRINT_RE = /^(?:(?:echo|printf)\b[^|]*(?:\|[ \t]*tee\b[^|]*)?|cat[ \t]*(?:>>?[ \t]*\S+[ \t]*)?<<-?[^|]*)$/;
+// One command that prints text, on a line of its own.
+const PRINT_LINE_RE = /^[ \t]*(?:(?:if|then|else|do|\[[^\]]*\][ \t]*&&)[ \t]+)*(?:echo|printf|cat[ \t]*(?:>>?[ \t]*\S+[ \t]*)?<<-?)[^|;&]*(?:\|[ \t]*tee\b[^|;&]*)?$/;
 
-/** False when more than echo, printf or a heredoc can write to the files that set variables for later steps. */
+/** False when a line does more than print text to the files that set variables for later steps. */
 function writesOnlyText(text) {
-  if (!RUNNER_FILE_RE.test(text)) return true;
-  const plain = text.replace(/\\\n/g, ' ').replace(/\\[^]|'[^']*'|"(?:[^"\\]|\\[^])*"/g, (part) => (RUNNER_FILE_RE.test(part) ? 'GITHUB_ENV' : '""'));
-  // For each open `{`: whether it has only such commands so far.
-  const groups = [];
-  for (const command of plain.split(/[\n;]|&&|\|\||(?<![<>])&(?!>)/)) {
-    let rest = command.trim().replace(/^(?:(?:if|then|elif|else|do|!)[ \t]+)+/, '');
-    if (/^\{(?:\s|$)/.test(rest)) {
-      groups.push(true);
-      rest = rest.slice(1).trim();
-    }
-    const writes = RUNNER_FILE_RE.test(rest);
-    if (/^\}/.test(rest)) {
-      const isText = groups.pop() === true;
-      if (writes && (!isText || rest.includes('|'))) return false;
-      if (!isText && groups.length > 0) groups[groups.length - 1] = false;
-    } else if (!PRINT_RE.test(rest)) {
-      if (writes) return false;
-      if (groups.length > 0 && !/^(?:$|#|\[|(?:then|else|fi)$|\w+=\S*$)/.test(rest)) groups[groups.length - 1] = false;
-    }
-  }
-  return true;
+  return text.replace(/\\\n/g, ' ').split('\n').every((line) => !RUNNER_FILE_RE.test(line) || PRINT_LINE_RE.test(line));
 }
 
 /**
@@ -361,7 +342,7 @@ function readPowerShell(text) {
   for (const line of text.split(/[\n;]/)) {
     const found = /\$\{?[\w:]+\}?(?:\[[^\]]{0,200}\]|\.\w+)*\s*[-+*/%?]*=(?!=)/.exec(line);
     const value = found === null ? null : line.slice(found.index + found[0].length);
-    if (value !== null && (value.trim() === '' || !isPlainValue(value))) return { other: 'the output of a command' };
+    if (value !== null && (value.trim() === '' || !isPlainValue(value))) return { other: 'a value that is not followed' };
   }
   if (text.split(/[\n;]/).some((line) => RUNNER_FILE_RE.test(line) && !/^\s*(?:["'$]|(?:echo|Write-Output|Add-Content|Out-File)\b)/i.test(line))) return { other: 'the output of a command' };
   const reads = [];
@@ -448,7 +429,11 @@ export function unknownSource({ node, script, scope, reader }, isKnown) {
     if (assigned.get(ignoresCase ? name.toUpperCase() : name)?.some(([start, end]) => at >= start && at < end)) continue;
     const declared = scope.get(name.toLowerCase());
     const isDeclared = declared !== undefined && (ignoresCase || declared.spellings.includes(name));
-    if (declared === undefined ? isFixed(name) : isDeclared && at < changedFrom && isKnown(declared) && !scope.isReplaceable(name.toLowerCase())) continue;
+    const isSure = declared === undefined
+      // An earlier step can have set PATH or HOME. The runner refuses that for its own names.
+      ? isFixed(name) && (scope.runnerRewritten !== true || /^(?:GITHUB|RUNNER)_/i.test(name))
+      : isDeclared && isKnown(declared) && !scope.isReplaceable(name.toLowerCase());
+    if (isSure && at < changedFrom) continue;
     return `the variable "${name}"`;
   }
   return null;
