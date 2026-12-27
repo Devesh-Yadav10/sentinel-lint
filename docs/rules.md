@@ -158,8 +158,14 @@ plain pipe, as in `echo "$NAME" | tool`, a program that sentinel-lint does not
 know is not reported.
 
 Within the same script, the rule tracks text that echo or printf writes to a
-file and output sent there by a bare exec redirection. A descriptor copy such
-as 2>&1 does not end the command or hide the next redirection. The rule also
+file, the expansions of an unquoted here-document such as `cat > file <<EOF`,
+and output sent there by a bare exec redirection or by the redirection of a
+block. That includes a numbered or named descriptor, as in `exec 3> file` and
+later `>&3`, or `{ ... >&3; } 3> file`, until it is closed, opened on another
+file or made a copy of another output, as in `exec 3>&1`. Text read back with `$(<file)` or `$(cat < file)` is
+tracked too. A here-document with a quoted delimiter expands nothing and is not
+reported. A descriptor copy such as 2>&1 does not end the command or hide the
+next redirection. The rule also
 recognizes standard input as script input for psql with a file option naming
 /dev/stdin or an equivalent descriptor, and for simple SSH commands that run
 psql or make with its makefile on standard input. An argument to a plain
@@ -2134,6 +2140,37 @@ are checked, and variables are not resolved. Findings are capped at 100 per file
 
 Versions of the AWS provider before 6 make a cluster public when the setting is
 missing. This rule does not report that, so write the setting down there.
+
+## terraform/redshift-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_redshift_cluster` resources that explicitly set `encrypted = false`.
+The warehouse data and the snapshots of the cluster are then stored without
+encryption at rest.
+
+```hcl
+# finding
+resource "aws_redshift_cluster" "example" {
+  encrypted = false
+}
+
+# safe
+resource "aws_redshift_cluster" "example" {
+  encrypted = true
+}
+```
+
+Set `encrypted = true`. An existing cluster can be changed too: Redshift moves the
+data to a new encrypted cluster, and the old one can be read-only until that is
+done. If snapshots are copied to another Region, turn that off before the change.
+The string `"false"` counts too, because Terraform reads it as `false`.
+Comments, strings and heredoc text are skipped. Only direct attributes of the
+resource are checked, and variables are not resolved. Findings are capped at 100
+per file.
+
+A cluster without the setting is not reported. The default of the AWS provider is
+`true` since version 6, so with an older version write the setting down.
 
 ## terraform/kms-key-rotation-disabled
 
