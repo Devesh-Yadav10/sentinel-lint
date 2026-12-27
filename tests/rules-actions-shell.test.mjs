@@ -1168,6 +1168,7 @@ test('actions/expression-dataflow says how the text reaches the shell', async (t
     ['echo "$T" > fixture.sh\nsudo "$PWD/fixture.sh"', /"T" is written to "\$PWD\/fixture\.sh", which the shell runs as code/],
     // A name with other characters is left out.
     ['echo "$T" > "./[a](b).sh"\n"./[a](b).sh"', /"T" is written to a script file, which the shell runs as code/],
+    ['d=/tmp/a\necho "$T" > "${d}_run.sh"\n"${d}_run.sh"', /"T" is written to a script file, which the shell runs as code/],
     // A baseline knows a finding by its message, so the one from before stays.
     ['echo "$T" > fixture.sh\nbash fixture.sh', /"T" is in the output of a command that bash runs as code/],
     ['source <(echo "$T")', /"T" is in the output of a command that source runs as code/],

@@ -779,6 +779,8 @@ function fileKey(word) {
 
 /** A name from `fileKey` for a message, or null when it has more than plain characters. */
 function shownFile(name) {
+  // `${d}_run.sh` would read as `$d_run.sh`, another variable.
+  if (/\u0000[A-Za-z_]\w*\u0000\w/.test(name)) return null;
   const text = name.replace(/\u0000([A-Za-z_]\w*)\u0000/g, (_, variable) => `$${variable}`);
   return /^[\w$~@%+:,./-]{1,100}$/.test(text) ? text : null;
 }
