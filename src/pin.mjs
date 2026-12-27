@@ -11,6 +11,7 @@
 import { DEFAULT_CONFIG } from './config.mjs';
 import { scan } from './engine.mjs';
 import { applyEdits, byPosition, passesCheck, REASONS } from './fix.mjs';
+import { openFindings } from './reporters/overview.mjs';
 import { BUILTIN_RULES } from './rules/index.mjs';
 import { readWorkflow } from './rules/workflow-steps.mjs';
 import { lowerText, scalarNode, scalarOffset, visitEntries } from './rules/yaml-reader.mjs';
@@ -154,7 +155,8 @@ function planFile(source, items, maxFileSize) {
 }
 
 /**
- * Plan the edits for a result of scanUnpinned. Nothing is written.
+ * Plan the edits for a result of scanUnpinned. Nothing is written. Findings that
+ * a baseline knows are left alone and not looked up.
  *
  * @param {object} result
  * @param {{lookUp: Function}} lookup From createLookup().
@@ -163,7 +165,7 @@ function planFile(source, items, maxFileSize) {
  */
 export async function planPins(result, lookup, { branches = false, maxFileSize = DEFAULT_CONFIG.maxFileSize } = {}) {
   const byFile = new Map();
-  for (const finding of result.findings) {
+  for (const finding of openFindings(result)) {
     if (!byFile.has(finding.file)) byFile.set(finding.file, []);
     byFile.get(finding.file).push(finding);
   }
@@ -206,7 +208,7 @@ export function isPinComplete(plan, result) {
 }
 
 /** What was pinned and what was left, for stderr. */
-export function formatPinSummary(plan, { write, quiet, host, stats }) {
+export function formatPinSummary(plan, result, { write, quiet, host, stats }) {
   const out = [];
   const place = (entry) => `${singleLine(entry.file)}:${entry.line}:${entry.column}${entry.uses === null ? '' : ` ${singleLine(entry.uses)}`}`;
   const line = (text) => out.push(`sentinel-lint: ${text}\n`);
@@ -218,8 +220,12 @@ export function formatPinSummary(plan, { write, quiet, host, stats }) {
   }
   if (stats.stopped !== null) line(`stopped, ${notAsked} ${plural(notAsked, 'place')} not looked up: ${stats.stopped}`);
   const count = plan.fixed.length;
+  const others = [
+    ...(result.baseline === undefined ? [] : [`${result.baseline.known} known in the baseline, `]),
+    ...(result.summary.omittedUnchanged === undefined ? [] : [`${result.summary.omittedUnchanged} in unchanged files, `]),
+  ];
   line(
-    `${write ? 'pinned' : 'would pin'} ${count} ${plural(count, 'place')} in ${plan.files.length} ${plural(plan.files.length, 'file')}, left ${plan.skipped.length}, `
+    `${write ? 'pinned' : 'would pin'} ${count} ${plural(count, 'place')} in ${plan.files.length} ${plural(plan.files.length, 'file')}, left ${plan.skipped.length}, ${others.join('')}`
       + `${stats.requests} ${plural(stats.requests, 'request')} to ${host}${write || count === 0 ? '' : '. Pass --write to change the files'}`,
   );
   return out.join('');
@@ -236,6 +242,8 @@ export function formatPinJson(plan, result, { write, host, stats }) {
       complete: isPinComplete(plan, result),
       pinned: plan.fixed.length,
       left: plan.skipped.length,
+      ...(result.baseline === undefined ? {} : { known: result.baseline.known }),
+      ...(result.summary.omittedUnchanged === undefined ? {} : { omittedUnchanged: result.summary.omittedUnchanged }),
       files: plan.files.length,
       host,
       requests: stats.requests,

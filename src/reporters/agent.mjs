@@ -40,9 +40,9 @@ function inlineOrNone(text, limit) {
   return clean.length === 0 ? '(none)' : clean;
 }
 
-/** Shell quote one argument: bare when safe, single quoted otherwise. */
+/** Shell quote one argument: bare when safe, single quoted otherwise. zsh looks up a name behind a leading "=". */
 function shellQuote(argument) {
-  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(argument)) return argument;
+  if (/^(?!=)[A-Za-z0-9_@%+=:,./-]+$/.test(argument)) return argument;
   return `'${argument.replace(/'/g, "'\\''")}'`;
 }
 
@@ -58,8 +58,8 @@ export function scanCommand(spec, flags) {
 }
 
 /** The command that pins the actions in the files of the same scan. */
-function pinCommand({ target, changed, include, exclude, config }) {
-  return commandLine('pin', { target, changed, include, exclude, config }, ['--write']);
+function pinCommand({ target, changed, include, exclude, config, baseline }) {
+  return commandLine('pin', { target, changed, include, exclude, config, baseline }, ['--write']);
 }
 
 function commandLine(command, spec, flags) {
@@ -224,7 +224,11 @@ export function formatAgent(result, options = {}) {
     shown.push(group);
     if (shown.length === MAX_GROUPS) break;
   }
-  const commands = options.recheck === false ? '' : fixCommands(open, options);
+  // A line break in a name is safe in quotes, but not for a reader that runs a
+  // block line by line. The closing command holds every value of the others.
+  const recheck = options.recheck === false ? null : recheckCommand(options.recheck ?? {});
+  const isPlain = recheck !== null && singleLine(recheck) === recheck;
+  const commands = isPlain ? fixCommands(open, options) : '';
   if (commands !== '') {
     out.push('', '## fix with a command', '', 'These commands change files. Run them before you edit by hand, and read the diff.', '');
     pushCommands(out, commands);
@@ -278,13 +282,14 @@ export function formatAgent(result, options = {}) {
 
   // Callers that cannot offer a shell, such as the MCP server, pass
   // recheck: false and no command block is printed at all.
-  if (options.recheck !== false) {
-    out.push('');
-    out.push('## check again');
-    out.push('');
-    out.push('After fixing, prove it with exactly:');
-    out.push('');
-    pushCommands(out, recheckCommand(options.recheck ?? {}));
+  if (recheck !== null) {
+    out.push('', '## check again', '');
+    if (isPlain) {
+      out.push('After fixing, prove it with exactly:', '');
+      pushCommands(out, recheck);
+    } else {
+      out.push('After fixing, run the same scan again. Its command is not shown, because a name in it has a line break or a hidden character.');
+    }
   }
 
   return `${out.join('\n')}\n`;

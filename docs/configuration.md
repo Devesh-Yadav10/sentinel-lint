@@ -171,8 +171,8 @@ disappear and is an empty argument afterwards.
 
 - Suppressed findings, excluded files and a rule that is `off` are not changed.
   `--fail-on` does not limit what is fixed.
-- Findings in a `--baseline` are fixed too. Their entries are not listed as stale
-  in that run, but later runs list them, so write the baseline again.
+- Findings that a `--baseline` knows are not changed. To clean them up, run `--fix`
+  without it and write the baseline again.
 - `--write-baseline` and `--output` get the result after the fix.
 - `--fix-dry-run` cannot be combined with `--fix`, `--output`, `--write-baseline`
   or the JSON and SARIF formats.
@@ -206,7 +206,8 @@ the diff, and let Dependabot or Renovate bring updates.
 
 It works on what the rule reports: `trustedActions`, `exclude`, ignore comments and a
 rule that is `off` count here too, and `actions/*` and `github/*` stay as they are.
-`--changed`, `--include` and `--exclude` limit the files as in a scan.
+`--changed`, `--include` and `--exclude` limit the files as in a scan, and what a
+`--baseline` knows is neither changed nor looked up.
 Plugins are never loaded.
 
 ### What is sent
@@ -261,8 +262,9 @@ These places are listed with a reason and stay as they are:
 | 4 | some could not be looked up, or a file could not be read |
 
 At the rate limit `pin` stops asking, keeps what it has found, says when to run it again and
-exits with 4. After `--write` the next run only asks for the rest. One request without an answer
-only leaves its own action, and a second one in a row stops the run. To check pins in CI,
+exits with 4. After `--write` the next run only asks for the rest. One request without an answer,
+or an answer over 20 MB, only leaves its own action. A second request without an answer in
+a row stops the run. To check pins in CI,
 `sentinel-lint scan` does it without the network.
 
 `--format json` lists `pinned` with `file`, `line`, `column`, `uses`, `kind`, `commit` and
@@ -318,7 +320,8 @@ The file holds, for each rule, file and message, a fingerprint and a count. It
 holds no source text or messages. Line numbers are not part of the match, so a
 finding that moves is still known. If a file has more matching findings than
 the count, the extra ones are new. The scanner cannot tell which copy is the
-new one, so the first ones in report order are treated as known.
+new one, so the first ones in report order are treated as known. `--fix` and
+`sentinel-lint pin` change the others.
 
 This also means:
 
@@ -397,8 +400,10 @@ repository could not be checked, which is never a pass. Then each finding is
 listed once, ordered by severity and file, with the rule id, the position, what
 is wrong, how to fix it and the `sentinel-lint explain` command that explains
 the rule. The last two stand only at the first finding of a rule. When `sentinel-lint pin`
-or `--fix` can repair findings, the commands stand above the list, ready to run for the
-same files. Identical findings at the same place are grouped with a count. At
+or `--fix` may repair findings, the commands stand above the list, quoted for sh, bash and
+zsh. They have the options of
+the scan, so they only change findings that the report lists as new. No command is printed
+when a name in it has a line break or another control character. Identical findings at the same place are grouped with a count. At
 most 50 groups are printed. New findings get priority over known ones when
 space runs out. A line says how many findings were left out and that
 `--format json` lists them all. The report ends with the exact command

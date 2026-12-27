@@ -421,14 +421,19 @@ test('suppressed findings, excluded files and a rule that is off are left alone'
   assert.notEqual(await readFile(path.join(root, '.github/workflows/other.yml'), 'utf8'), plain);
 });
 
-test('findings in a baseline are fixed, and their entries are not called stale', async (t) => {
-  const root = await makeTree(t, { ...repo(`${HEAD}      - run: echo "${TITLE}"\n      - run: eval "${TITLE}"\n`), 'gone.js': 'eval(x);\n' });
+test('findings that a baseline knows are not fixed, and only a missing one is stale', async (t) => {
+  const old = `${HEAD}      - run: echo "${TITLE}"\n`;
+  const root = await makeTree(t, { ...repo(old), 'gone.js': 'eval(x);\n' });
   await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
   await writeFile(path.join(root, 'gone.js'), '\n');
+  await writeFile(path.join(root, FILE), `${old}      - run: echo "${ISSUE}"\n`);
+  const dry = await runCli(['scan', '.', '--fix-dry-run', '--baseline', 'baseline.json'], root);
+  assert.match(dry.stderr, /would fix 1 finding in 1 file, skipped 0/);
   const { code, stdout } = await runCli(['scan', '.', '--fix', '--baseline', 'baseline.json', '--json'], root);
   assert.equal(code, EXIT_CODES.ok);
+  assert.equal(await readFile(path.join(root, FILE), 'utf8'), `${old}      - env:\n          ISSUE_TITLE: ${ISSUE}\n        run: echo "$ISSUE_TITLE"\n`);
   const { baseline } = JSON.parse(stdout);
-  assert.equal(baseline.known, 1);
+  assert.deepEqual([baseline.known, baseline.new], [1, 0]);
   assert.deepEqual(baseline.stale.map((entry) => entry.file), ['gone.js']);
 });
 

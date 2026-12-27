@@ -180,7 +180,7 @@ test('the report names the commands that repair findings, only when there are so
   const result = makeResult({ findings: [unpinned(), unpinned({ line: 9 })] });
   const report = formatAgent(result, { recheck, fixable: 1 });
   assert.match(report, /# pins actions to commits \(2 findings\)/);
-  assert.ok(report.includes("\nsentinel-lint pin 'my app' --write --changed=abc --include '*.yml' --exclude 'x/**' --config c.json\n"));
+  assert.ok(report.includes("\nsentinel-lint pin 'my app' --write --changed=abc --include '*.yml' --exclude 'x/**' --config c.json --baseline b.json\n"));
   assert.ok(report.includes("\nsentinel-lint scan 'my app' --fix --format agent --changed=abc --fail-on error --include '*.yml' --exclude 'x/**' --config c.json --baseline b.json --plugin p.mjs\n"));
   assert.ok(report.indexOf('## fix with a command') < report.indexOf('## findings'));
 
@@ -191,6 +191,27 @@ test('the report names the commands that repair findings, only when there are so
     formatAgent({ ...result, findings: [unpinned({ baselineState: 'unchanged' })], baseline: { known: 1, new: 0, stale: [] } }),
   ];
   for (const text of nothing) assert.doesNotMatch(text, /fix with a command|--write|--fix/);
+});
+
+test('names that a shell or a reader of single lines could misread are quoted or left out', () => {
+  assert.equal(recheckCommand({ target: '=ls' }), "sentinel-lint scan '=ls' --format agent");
+  const findings = [makeFinding({ ruleId: 'actions/unpinned-action', message: 'Third-party action "a/b@v1" uses ref "v1"' })];
+  for (const name of ['a\nrm -rf b', 'a\u001b[2Jb', 'a\u202eb']) {
+    for (const recheck of [{ target: name }, { target: '.', exclude: [name] }, { target: '.', baseline: name }]) {
+      const report = formatAgent(makeResult({ findings }), { recheck, fixable: 1 });
+      assert.doesNotMatch(report, /```|sentinel-lint (?:scan|pin)/);
+      assert.match(report, /run the same scan again\. Its command is not shown/);
+      assert.ok(!report.includes(name));
+    }
+  }
+});
+
+test('--changed takes the exact name when it was scanned, and else ignores its case', () => {
+  const at = (file) => makeFinding({ file });
+  const both = { ...makeResult({ findings: [at('CI.yml'), at('ci.yml')] }), files: [{ path: 'CI.yml' }, { path: 'ci.yml' }] };
+  assert.deepEqual(filterChanged(both, new Set(['CI.yml'])).findings.map(({ file }) => file), ['CI.yml']);
+  const one = { ...makeResult({ findings: [at('ci.yml')] }), files: [{ path: 'ci.yml' }] };
+  assert.equal(filterChanged(one, new Set(['CI.yml'])).findings.length, 1);
 });
 
 test('ordering is by severity, then file', () => {
