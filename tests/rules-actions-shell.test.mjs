@@ -1375,3 +1375,62 @@ test('actions/expression-dataflow keeps an emptied script file when the shell st
   assert.equal(await scan(atWorkflow('pipefail')), 0);
   assert.equal(await scan(base.replace('jobs:', 'defaults:\n  run:\n    shell: bash -C {0}\njobs:')), 1);
 });
+
+// Bash 5.2 on Ubuntu 24.04 ran the text in every script of the first lists below, and in none of the second ones.
+const heldBy = (script) => analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }], { shell: 'bash' }).events.length;
+const runs = (scripts) => { for (const script of scripts) assert.ok(heldBy(script) > 0, script); };
+const runsNot = (scripts) => { for (const script of scripts) assert.equal(heldBy(script), 0, script); };
+
+test('text in a file is followed when a program copies the file', () => {
+  const file = 'echo "$T" > a.txt; ';
+  runs([
+    'cat a.txt > f.sh', 'cat a.txt >> f.sh', 'cat -- a.txt > f.sh', "echo 'echo hi' > h.sh; cat h.sh a.txt > f.sh", 'cat a.txt | tee f.sh >/dev/null', "sed 's/zz/y/' a.txt > f.sh", 'sed -n 1p a.txt > f.sh', 'head -n 5 a.txt > f.sh', 'tail -n +1 a.txt > f.sh', 'sort a.txt > f.sh',
+    'grep touch a.txt > f.sh', "awk '{print}' a.txt > f.sh", 'cp a.txt f.sh', 'install -m 444 a.txt f.sh', 'mv a.txt f.sh', 'ln -s a.txt f.sh',
+  ].map((copy) => `${file}${copy}; bash f.sh`));
+  runs([`${file}X=$(cat a.txt); eval "$X"`, `${file}eval "$(sed 's/zz/y/' a.txt)"`, `${file}bash <(cat a.txt)`]);
+  runs(['cat a.sh > f.sh', 'cp a.sh f.sh'].map((copy) => `echo 'eval "$T"' > a.sh; ${copy}; bash f.sh`));
+  runsNot([
+    `${file}cat a.txt > f.sh; echo 'echo hi' > f.sh; bash f.sh`, `${file}wc -c a.txt > f.sh; bash f.sh`, `echo "$T" > a.txt; echo 'echo hi' > a.txt; cat a.txt > f.sh; bash f.sh`, `${file}cat other.txt > f.sh; bash f.sh`,
+    `${file}cat a.txt > /dev/null; echo 'echo hi' > f.sh; bash f.sh`, `${file}cat a.txt; cat a.txt >> "$GITHUB_STEP_SUMMARY"`, `echo 'echo "$T"' > a.sh; cat a.sh > f.sh; bash f.sh`,
+  ]);
+});
+
+test('a copy into a folder keeps the name of the file', () => {
+  const file = 'mkdir d; echo "echo $T" > f.sh; ';
+  runs([
+    'cp f.sh d/; bash d/f.sh', 'cp f.sh d; bash d/f.sh', 'mv f.sh d/; bash d/f.sh', "echo 'echo hi' > g.sh; cp f.sh g.sh d/; bash d/f.sh", "echo 'echo hi' > g.sh; cp g.sh f.sh d; bash d/f.sh", 'cp f.sh d/ && cd d && bash f.sh',
+    'cp f.sh d/; chmod +x d/f.sh; ./d/f.sh', 'cp f.sh "$PWD/d/"; bash "$PWD/d/f.sh"', 'install -m 755 f.sh d/; ./d/f.sh', 'cp f.sh d/; cd d; cp f.sh ..; cd ..; bash f.sh',
+  ].map((rest) => file + rest));
+  runsNot(["cp f.sh d/; echo 'echo hi' > d/f.sh; bash d/f.sh", "echo 'echo hi' > d/g.sh; cp f.sh d/; bash d/g.sh", "cp f.sh d/x.sh; echo 'echo hi' > d/f.sh; bash d/f.sh", 'cp f.sh d/; cat d/f.sh'].map((rest) => file + rest));
+});
+
+test('a program that only starts another one does not hide it', () => {
+  const file = 'echo "echo $T" > f.sh; chmod +x f.sh; ';
+  runs([
+    'timeout 5 ./f.sh', 'timeout 5 bash f.sh', 'timeout -k 5 5 bash f.sh', 'timeout --signal=KILL 5s bash f.sh', 'timeout --foreground 5 sh f.sh', 'nohup ./f.sh', 'nohup bash f.sh > out.log 2>&1 & wait', 'setsid ./f.sh; sleep 1', 'stdbuf -oL -eL bash f.sh', 'echo x | xargs ./f.sh', 'echo x | xargs -n1 bash f.sh',
+    'if timeout 5 ./f.sh; then echo ok; fi',
+  ].map((rest) => file + rest));
+  runs([
+    'timeout 5 bash -c "echo $T"', "timeout 5 bash -c 'eval \"$T\"'", 'timeout -k 1 5 bash -c "echo $T"', 'timeout "$LIMIT" bash -c "echo $T"', 'timeout $((60 * 5)) bash -c "echo $T"', 'nohup sh -c "echo $T" > out.log 2>&1 & wait', 'stdbuf -oL bash -c "echo $T"', 'timeout 5 python3 -c "print(\'$T\')"',
+    'echo "$T" | timeout 5 bash', 'timeout 5 bash <<< "$T"', 'timeout 5 $T', 'timeout 5 "$T"', 'env timeout 5 bash -c "echo $T"', 'timeout 5 timeout 4 bash -c "echo $T"', 'timeout 60 bash -c "until echo $T; do sleep 1; done"',
+    'echo x | xargs -I{} bash -c "echo {} $T"', 'echo x | xargs -r -n 1 -P 4 sh -c "echo $T"', "echo x | xargs -d '\\n' bash -c \"echo $T\"", 'echo x | xargs env A=1 bash -c "echo $T"', 'echo x | xargs timeout 5 bash -c "echo $T"', 'find . -maxdepth 0 -exec sh -c "echo $T" \\;',
+  ]);
+  runsNot([
+    'timeout 5 bash -c \'echo "$T"\'', 'timeout 60 bash -c \'until echo "$T"; do sleep 1; done\'', 'timeout 5 echo "$T"', 'timeout "$T" echo hi', 'timeout 5 bash -c \'echo "$1"\' _ "$T"', 'nohup echo "$T" > out.log 2>&1 & wait', `${file}timeout 5 cat f.sh`, `${file}echo f.sh | xargs cat`, 'echo \'echo hi\' > f.sh; timeout 5 bash f.sh "$T"',
+    'echo x | xargs bash -c \'echo "$T"\'', 'echo "$T" | xargs echo', 'echo "$T" | xargs -I{} echo {}', 'find . -maxdepth 0 -exec sh -c \'echo "$1"\' _ "$T" \\;', 'find . -name "$T" -exec bash -c \'echo hi\' \\;', 'find . -maxdepth 0 -exec echo "$T" \\;',
+  ]);
+});
+
+test('printf with a fixed format is read as the text that it writes', () => {
+  runs([
+    `printf 'eval %s\\n' '$T' > f.sh`, `printf 'eval "%s"\\n' '$T' > f.sh`, `printf '%s %s\\n' eval '$T' > f.sh`, `printf '#!/bin/bash\\n%s\\n' 'eval "$T"' > f.sh`, `printf '%s\\n' '#!/bin/bash' 'set -e' 'eval "$T"' > f.sh`, `printf 'echo 100%%\\neval "$T"\\n' > f.sh`, `printf 'echo %s\\n' "$T" > f.sh`,
+  ].map((write) => `${write}; bash f.sh`));
+  runsNot([`printf 'echo "%s"\\n' '$T' > f.sh`, `printf '%s\\n' '#!/bin/bash' 'set -e' 'echo "$T"' > f.sh`, `printf 'echo %q\\n' "$T" > f.sh`, `printf 'A="%s"\\n' '$T' > f.sh`].map((write) => `${write}; bash f.sh`));
+});
+
+test('a file with a name from a variable is emptied like any other', () => {
+  const file = 'file=f.sh; echo "$T" > "$file"; ';
+  runsNot([': > "$file"; bash "$file"', ': > "$file"; echo \'echo hi\' >> "$file"; bash "$file"', ': > f.sh; bash f.sh', ': > f.sh; echo "build & test"; grep "a & b" x.txt; bash f.sh'].map((rest) => file + rest));
+  runs(['set -o noclobber; : > "$file"; bash "$file"', 'file=g.sh; : > "$file"; file=f.sh; bash "$file"', 'x || : > "$file"; bash "$file"', '(file=g.sh; : > "$file"); bash "$file"', 'f() { local file=g.sh; : > "$file"; }; f; bash "$file"', 'cd x; : > "$file"; cd ..; bash "$file"', ': > "$other"; bash "$file"', `: > "$file"; echo "$T" >> "$file"; bash "$file"`].map((rest) => file + rest));
+  runs(['echo "$T" > "$RANDOM"; : > "$RANDOM"; bash "$RANDOM"', `echo "$T" > f.sh; cp f.sh s.sh; echo '(sleep 1; cp s.sh f.sh) &' | bash; : > f.sh; sleep 2; bash f.sh`]);
+});

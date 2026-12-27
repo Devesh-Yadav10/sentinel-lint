@@ -277,10 +277,17 @@ it, but emptying the file there does not end the finding. Fixed text in the file
 also from a here-document with a quoted delimiter, is judged where the file is
 run, like `bash -c '...'`: an unquoted `$NAME` in it is reported when `NAME` holds
 untrusted text and is exported, as every `env` name is. A file that `.` or
-`source` reads also sees names that are not exported.
+`source` reads also sees names that are not exported. The text of a `printf` with
+a fixed format of `%s` and `%b` counts as well.
+
+A file that gets the text of such a file is followed too, as with `cp`, `mv`, `cat`,
+`sed`, `head` or `grep`. After `cp f.sh dir/` the copy is `dir/f.sh`. `cp -r`, `cp -t`,
+a `*` in the name and `sed -i` are not followed. Programs that only start another one
+do not hide it: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and `find -exec`. The
+files that `xargs` or `find` put in place of `{}` are not known.
 
 The finding ends when the file is surely emptied before it runs, as in
-`: > file`, or gets only fixed text. It stays when the redirection might be
+`: > file` or `: > "$file"`, or gets only fixed text. It stays when the redirection might be
 skipped, when it appends, when noclobber can block `>` (also from `shell: bash -C {0}`
 or SHELLOPTS in env), after a `umask` that takes away the write permission, and
 when an earlier command can still write in the background. It comes back when a
@@ -322,7 +329,8 @@ Copies are followed through assignments, strings, `+`, `-f`, `-replace`,
 `-split`, `-join`, methods such as `.Trim()`, pipelines, script blocks, loops
 and functions of the same script. Each parameter gets its own argument, by name, alias
 or position. An option that a simple function does not know goes to `$args` with
-the argument behind it. When it is not clear which parameter gets what, as with
+the argument behind it. A parameter with `ValueFromRemainingArguments` gets what is
+left over. When it is not clear which parameter gets what, as with
 `@splat` arguments, every parameter gets all of them. A function that is defined
 more than once can run with any of its definitions. The arguments of `Start-Job`
 and `Invoke-Command` go to their script block, also as `-ArgumentList:$env:NAME`. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
@@ -351,8 +359,13 @@ bracket that never closes, or nesting that is too deep, gives a diagnostic.
 including settings inherited from job or workflow defaults. Percent expansion
 puts the value in the line before cmd reads its syntax. The rule reports
 `%NAME%` inside double quotes, in blocks, in tests, and in assignments, also
-with substring or replacement modifiers. A plain `%%NAME%%` is quiet, while
-`call cmd /c echo %%NAME%%` is read again. Labels and remarks are skipped.
+with substring or replacement modifiers. `"%NAME:"=%"` is accepted for `echo`,
+`set`, `if`, `git`, `gh` and `curl`, because no quote is left that could end the
+quoted text, and so is `"%COPY%"` after `set "COPY=%NAME:"=%"`. In a pipe, in
+`cmd /c` and after `setlocal EnableDelayedExpansion` that does not help. A plain
+`%%NAME%%` and `call echo %%NAME%%` are quiet, while `call cmd /c echo %%NAME%%`
+and a block in a pipe, as in `(echo %%NAME%%) | tool`, are read again. Labels and
+remarks are skipped. A caret at the end of a remark does not join the next line.
 
 After `setlocal EnableDelayedExpansion`, `echo !NAME!` keeps the value as
 data. The rule reports delayed values handed to inline code such as `cmd /c`,

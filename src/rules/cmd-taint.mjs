@@ -13,6 +13,11 @@ const SEPARATORS = new Set(['\n', '&', '&&', '|', '||']);
 
 // cmd runs these itself. In a pipe it starts another cmd for them, which reads their text again.
 const INTERNAL = /^(?:assoc|break|cd|chdir|cls|color|copy|date|del|dir|echo|erase|exit|ftype|md|mkdir|mklink|move|path|pause|popd|prompt|pushd|rd|ren|rename|rmdir|set|setlocal|endlocal|shift|time|title|type|ver|verify|vol)(?![\w-])/;
+// Commands that only take their words as text. A copy through a pipe or another cmd is read again.
+const TEXT_COMMANDS = /^(?:if|git|gh|curl)(?:\.exe)?$/;
+// REM takes its first word alone and then the rest of the line, with a caret at the end. `=` divides words too.
+const REMARK_RE = /[ \t@]*rem[ \t,;=]+[^\s,;=&|<>^]+[ \t,;=]/iy;
+const SCRIPT_FILE_RE = /\.(?:bat|cmd)\b/i;
 const LINUX_PREFIXES = /^(?:sudo|env|wsl|nohup)$/;
 
 /**
@@ -70,7 +75,10 @@ function percent(text, offset, refs, batch = true, endOffset = (i) => offset(i) 
         continue;
       }
       const start = offset(i);
-      refs.set(start, { name, start, end: endOffset(close) });
+      const modifier = body.slice(name.length + 1);
+      // `%NAME:"=%` has no quote left that ends the quoted text around it.
+      const stripsQuotes = /^"=(?:[^"]|"")*$/.test(modifier);
+      refs.set(start, { name, start, end: endOffset(close), stripsQuotes, addsQuotes: !stripsQuotes && modifier.includes('"') });
       emit(REF, i, endOffset(close));
       i = close;
     }
@@ -102,6 +110,12 @@ function lex(source, refs) {
   let positions = [];
   let endPositions = [];
   let quoted = false;
+  let remark;
+  const startsRemark = (index) => {
+    REMARK_RE.lastIndex = index;
+    return REMARK_RE.test(text);
+  };
+  remark = startsRemark(0);
   const flush = () => {
     if (word !== '') tokens.push({ text: word, offsets: positions, ends: endPositions });
     word = '';
@@ -111,7 +125,7 @@ function lex(source, refs) {
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
     const next = text[i + 1];
-    if (!quoted && char === '^') {
+    if (!quoted && char === '^' && !(remark && next === '\n')) {
       if (next !== '\n' && next !== undefined) {
         word += next;
         positions.push(offsets[i + 1]);
@@ -129,9 +143,11 @@ function lex(source, refs) {
       tokens.push({ op, text: op, offsets: offsets.slice(i, i + op.length), ends: ends.slice(i, i + op.length) });
       i += op.length - 1;
       quoted = false;
+      if (char === '\n' || (!remark && /[&|(]/.test(char))) remark = startsRemark(i + 1);
       continue;
     }
     if (char === '"') quoted = !quoted;
+    if (char === REF && quoted) refs.get(offsets[i]).isQuoted = true;
     word += char;
     positions.push(offsets[i]);
     endPositions.push(ends[i]);
@@ -166,6 +182,8 @@ function commands(tokens, note) {
   const result = [];
   let unit = [];
   const blocks = [];
+  // Where the commands of each open block start, and whether it stands behind a pipe.
+  const blockStarts = [];
   let conditional = false;
   // IF, FOR and ELSE own the rest of their line, also behind `&`.
   let owned = false;
@@ -197,6 +215,7 @@ function commands(tokens, note) {
         break;
       }
       blocks.push(conditional || owned || (blocks.at(-1) ?? false));
+      blockStarts.push({ from: unit.length, piped: tokens[i - 1]?.op === '|' });
       outer.push(owned);
       owned = false;
       inlineIf = false;
@@ -207,6 +226,9 @@ function commands(tokens, note) {
     if (token.op === ')') {
       blocks.pop();
       owned = outer.pop() ?? false;
+      // Another cmd runs a block of a pipe and reads its text again.
+      const block = blockStarts.pop();
+      if (block !== undefined && (block.piped || tokens[i + 1]?.op === '|')) for (const command of unit.slice(block.from)) command.isReadAgain = true;
       if (redirection(tokens[i + 1])) blockRedirect = true;
       i += 1;
       continue;
@@ -284,6 +306,9 @@ function commands(tokens, note) {
       if (redirection(tokens[i])) {
         i += 1;
         if (!boundary(tokens[i])) redirects.push(tokens[i++]);
+      } else if (/^\d$/.test(tokens[i].text) && redirection(tokens[i + 1]) && tokens[i].ends[0] === tokens[i + 1].offsets[0]) {
+        // The number of a handle, as in `2>nul`.
+        i += 1;
       } else {
         words.push(tokens[i++]);
       }
@@ -456,7 +481,9 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
     const mergeOrigins = (name, values) => {
       const origins = new Map(values.map((value) => [value.sourceEnv, value]));
       for (const previous of env.get(name) ?? []) {
-        if (!origins.has(previous.sourceEnv)) origins.set(previous.sourceEnv, previous);
+        const known = origins.get(previous.sourceEnv);
+        if (known === undefined) origins.set(previous.sourceEnv, previous);
+        else if (known.quoteless && !previous.quoteless) origins.set(previous.sourceEnv, { ...known, quoteless: false });
       }
       if (origins.size > MAX_ORIGINS) note('work-limit', 'cmd reader copy origin limit reached');
       write(name, [...origins.values()].slice(0, MAX_ORIGINS));
@@ -498,13 +525,16 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
     const isComspec = (word) => word !== undefined && /^@*"?\x00"?$/i.test(word.text) &&
       refs.get(word.offsets[word.text.indexOf(REF)])?.name.toLowerCase() === 'comspec';
 
-    for (const { words, name, conditional, commandSet, redirects = [], piped = false } of unit.commands) {
+    for (const { words, name, conditional, commandSet, redirects = [], piped = false, isReadAgain = false } of unit.commands) {
       report(percentUses(redirects, true), 'percent-expansion', 'cmd');
       if (words.length === 0) continue;
       const fixedPath = !conditional && !unit.pipe && !unit.blockRedirect && !jumps && !uncertainScope && redirects.length === 0;
       const uses = percentUses(words, true);
-      report(uses, 'percent-expansion', 'cmd');
       const raw = commandWord(words[0].text);
+      const writesScript = redirects.some((word) => SCRIPT_FILE_RE.test(word.text));
+      const takesText = !unit.pipe && !writesScript && (INTERNAL.test(raw) || TEXT_COMMANDS.test(raw));
+      const isQuoteless = ({ value, ...reference }) => reference.stripsQuotes || (value.quoteless === true && !reference.addsQuotes);
+      report(takesText ? uses.filter((use) => use.isQuoted !== true || !isQuoteless(use)) : uses, 'percent-expansion', 'cmd');
       if ((raw === 'call' || raw.startsWith('call:')) && !words.slice(1).some((word) => word.text === '/?')) {
         // CALL repeats percent expansion on its arguments, including another CALL.
         let args = joined(words.slice(1));
@@ -514,7 +544,9 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
             break;
           }
           const expanded = reparse([args], true);
-          report(percentUses([expanded], false), 'percent-expansion', 'call');
+          // `call echo %%NAME%%` prints the value, but not behind or in front of a pipe.
+          const prints = !unit.pipe && !writesScript && /^(?:echo|title)(?![\w-])/i.test(expanded.text);
+          if (!prints) report(percentUses([expanded], false), 'percent-expansion', 'call');
           const next = /^call[ \t]+/i.exec(expanded.text);
           if (!next) break;
           args = sliceWord(expanded, next[0].length);
@@ -532,6 +564,7 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
       }
       const first = words[0];
       if (name !== 'if' && name !== 'for') {
+        if (isReadAgain) report(percentUses([reparse(words, false)], false), 'percent-expansion', 'cmd');
         const readCommand = (given, expands, inPipe, comspec) => {
           const internal = INTERNAL.test(commandWord(given[0].text));
           if (inPipe && (internal || /\.(?:bat|cmd)"?$/i.test(given[0].text))) {
@@ -591,9 +624,12 @@ export function analyzeCmdTaint(script, initialTaint, options = {}) {
         const copyName = match[1];
         const key = copyName.toLowerCase();
         const copied = [];
-        for (const { value } of [...uses, ...(delayed ? delayedUses(words.slice(1)) : [])]) {
+        for (const use of [...uses, ...(delayed ? delayedUses(words.slice(1)) : [])]) {
+          const { value } = use;
           copied.push({
             sourceEnv: value.sourceEnv,
+            // With late expansion the text can bring quotes of its own.
+            quoteless: !delayed && use.isQuoted === true && isQuoteless(use),
             copied: true,
             copyName,
             copyStart: words[0].offsets[0],

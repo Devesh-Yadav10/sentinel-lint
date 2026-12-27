@@ -24,7 +24,11 @@ const RESERVED_COMMAND_PREFIXES = new Set(['then', 'do', 'else', 'elif', 'if', '
 const COMPOUND_HEREDOC_TERMINATORS = new Set(['}', 'done', 'fi', 'esac']);
 const MAX_COMMAND_CANDIDATES = 8;
 const MAX_FRAME_STACK = 256;
-const WRAPPER_COMMANDS = new Set(['command', 'builtin', 'env', 'exec', 'nice', 'sudo']);
+// Programs that only start another one, and their options that take the next word.
+const LAUNCHERS = new Map([
+  ['nohup', /^$/], ['setsid', /^$/], ['stdbuf', /^(?:-[ioe]|--(?:input|output|error))$/], ['timeout', /^(?:-[ks]|--(?:kill-after|signal))$/], ['gtimeout', /^(?:-[ks]|--(?:kill-after|signal))$/],
+]);
+const WRAPPER_COMMANDS = new Set(['command', 'builtin', 'env', 'exec', 'nice', 'sudo', ...LAUNCHERS.keys()]);
 // The arguments of a script by number, and all of them.
 const POSITIONAL_RE = /^[0-9@*]$/;
 const OWN_IN_FUNCTION_RE = /^[0-9@*_]$/;
@@ -3357,7 +3361,24 @@ function execOperandContinuations(words, index) {
   return [{ index: cursor, certain: true }];
 }
 
+/** The command behind `timeout 5`, `nohup` and the like. */
+function launcherContinuations(words, index, baseName) {
+  const takesValue = LAUNCHERS.get(baseName);
+  let cursor = index + 1;
+  for (; cursor < words.length; cursor += 1) {
+    const text = staticWordText(words[cursor]);
+    if (text === null || !text.startsWith('-')) break;
+    if (text === '--') {
+      cursor += 1;
+      break;
+    }
+    if (takesValue.test(text)) cursor += 1;
+  }
+  return [{ index: /^g?timeout$/.test(baseName) ? cursor + 1 : cursor, certain: true }];
+}
+
 function wrapperContinuations(words, index, baseName) {
+  if (LAUNCHERS.has(baseName)) return launcherContinuations(words, index, baseName);
   if (baseName === 'env') return envOperandContinuations(words, index);
   if (baseName === 'exec') return execOperandContinuations(words, index);
   if (baseName === 'nice') return niceOperandContinuations(words, index);
@@ -3529,6 +3550,23 @@ function commandResolution(classification) {
     commandName: commandText,
     baseName: commandBaseName(commandText),
   };
+}
+
+const XARGS_VALUE_RE = /^(?:-[EILPRSJadns]|--(?:arg-file|delimiter|max-args|max-chars|max-lines|max-procs))$/;
+
+/** The commands that `xargs` or `find -exec` start, as candidates. Their input is not the one of this command. */
+function startedCommands(words, { baseName, effectiveIndex }) {
+  const starts = [];
+  if (baseName === 'xargs') {
+    let index = effectiveIndex + 1;
+    while (index < words.length && staticWordText(words[index])?.startsWith('-')) index += XARGS_VALUE_RE.test(staticWordText(words[index])) ? 2 : 1;
+    starts.push(index);
+  } else if (baseName === 'find') {
+    for (let index = effectiveIndex + 1; index < words.length; index += 1) if (/^-(?:exec|execdir|ok|okdir)$/.test(staticWordText(words[index]) ?? '')) starts.push(index + 1);
+  }
+  // Behind another `timeout 5` or `env A=1` as well.
+  return starts.filter((index) => index < words.length).slice(0, MAX_COMMAND_CANDIDATES)
+    .flatMap((index) => classifyCommand(words.slice(index)).candidates.map((candidate) => ({ ...candidate, effectiveIndex: candidate.effectiveIndex + index })));
 }
 
 /** True when a word is nothing but one `${NAME[@]}` expansion. */
@@ -4329,8 +4367,11 @@ function isFixedWord(word) {
   return text !== null && (word.canExpand === false || !/[$`*?\[~]/.test(text));
 }
 
+// Variables with another value each time.
+const CHANGING_NAMES = /^(?:S?RANDOM|SECONDS|LINENO|EPOCH\w+|BASH\w*|FUNCNAME|DIRSTACK|_)$/;
+
 /** One unambiguous open of a fixed file. Other redirections may fail first. */
-function truncatingRedirection(command, noclobber) {
+function truncatingRedirection(command, noclobber, writes) {
   const redirections = command.filter((item) => item.type.startsWith('redirection-'));
   const operator = redirections.at(-2);
   const target = redirections.at(-1);
@@ -4339,6 +4380,10 @@ function truncatingRedirection(command, noclobber) {
   if (redirections.length !== 2 &&
       !(redirections.length === 3 && /^\d$/.test(unquotedStaticWordText(redirections[0].word) ?? ''))) return null;
   const text = fileKey(target.word);
+  // A quoted variable with one value names the same file each time.
+  const isSteady = target.word.parts.every((part) => part.name === undefined ? part.kind === 'literal'
+    : part.kind === 'var' && part.quoted === 'double' && part.arrayOperation !== true && (part.arraySubscript ?? null) === null && !CHANGING_NAMES.test(part.name) && (writes.names.get(part.name)?.count ?? 0) < 2);
+  if (isSteady && /^[A-Za-z0-9_./\u0000-]+$/.test(text) && text.includes('\u0000') && !/^\/(?:dev|proc)\//.test(text)) return text;
   // Do not resolve globs, brace expansions or aliases of descriptors.
   return /^(?:\u0000PWD\u0000\/)?[A-Za-z0-9_./-]+$/.test(text) && !/^\/(?:dev|proc)\//.test(text) ? text : null;
 }
@@ -4429,6 +4474,10 @@ function clearsNoclobber(command, words, frames, context) {
     (options.length === 2 && options[0] === '+o' && options[1] === 'noclobber'));
 }
 
+// Programs that run nothing from the words they get. What the second kind prints can be a script.
+const TAKES_TEXT = new Set([':', '[', 'curl', 'export', 'gh', 'mkdir', 'test', 'wget']);
+const PRINTS_TEXT = new Set(['cat', 'echo', 'grep', 'jq', 'printf']);
+
 // A single `&` that is no part of `&&`, `|&` or a redirection.
 const BACKGROUND_RE = /(?<![&<>|])&(?![&>])|\bcoproc\b/;
 
@@ -4441,6 +4490,12 @@ function mayRunInBackground(command, words, plainOutput, context) {
   if (command.length === 0) return false;
   // `echo 'build & test'` only prints it.
   if (plainOutput && command.every((item) => item.type === 'word') && printsFixedText(command, words, context)) return false;
+  // Neither does a program that takes the text as data, as in `curl "https://example.com/?a=1&b=2"`.
+  const { candidates, identityCertain } = command.classification;
+  const program = identityCertain && candidates.length === 1 ? candidates[0].commandName : null;
+  const isData = TAKES_TEXT.has(program) || (PRINTS_TEXT.has(program) && plainOutput && command.every((item) => item.type === 'word'));
+  if (isData && !context.functionNames.has(program) &&
+      command.every((item) => (item.word === undefined ? !context.heredocsByOperator.has(item.token.start) : !runsCommand(item.word.parts)))) return false;
   const { start } = command[0].word ?? command[0].token;
   const { end } = command[command.length - 1].word ?? command[command.length - 1].token;
   if (BACKGROUND_RE.test(context.script.slice(start, end))) return true;
@@ -4466,6 +4521,32 @@ function maySetNoclobber(words, commandIndex) {
         (/^-[A-Za-z]*o$/.test(text) && staticWordText(words[index + 1]) === 'noclobber')) return true;
   }
   return false;
+}
+
+/** What printf writes for a format such as `'eval "%s"\\n'` and fixed arguments, or null when a conversion is not %s or %b. */
+function formattedText([formatWord, ...args]) {
+  const format = staticWordText(formatWord);
+  const pieces = format.match(/%%|%[sb]|%|[^%]+/g) ?? [];
+  if (pieces.includes('%') || format.startsWith('-') || args.length > 200) return null;
+  const spots = [];
+  let text = '';
+  const add = (piece, start, readsEscapes) => {
+    spots.push({ at: text.length, start });
+    // A blank keeps the places of the text behind an escape.
+    text += readsEscapes ? piece.replace(/\\([\\"'n])/g, (all, char) => (char === 'n' ? ' \n' : ` ${char}`)) : piece;
+  };
+  const startOf = (word) => word.parts[0]?.start ?? word.start;
+  // The format counts again for the arguments that are left.
+  do {
+    let place = startOf(formatWord);
+    for (const piece of pieces) {
+      const word = /^%[sb]$/.test(piece) ? args.shift() : undefined;
+      if (word !== undefined) add(staticWordText(word), startOf(word), piece === '%b');
+      else if (!/^%[sb]$/.test(piece)) add(piece === '%%' ? '%' : piece, place, true);
+      place += piece.length;
+    }
+  } while (args.length > 0 && pieces.some((piece) => /^%[sb]$/.test(piece)));
+  return text === '' ? null : { text, spots };
 }
 
 /**
@@ -4503,7 +4584,7 @@ function fixedOutputText(command, words, { baseName, effectiveIndex }, context) 
     for (; /^-[neE]+$/.test(staticWordText(args[0]) ?? ''); args = args.slice(1)) if (staticWordText(args[0]).includes('n')) end = '';
   } else {
     const [, line] = /^%[sb](\\n|\n)?$/.exec(staticWordText(args[0]) ?? '') ?? [null, null];
-    if (line === null && (args.length !== 1 || /%/.test(staticWordText(args[0])))) return null;
+    if (line === null && (args.length !== 1 || /%/.test(staticWordText(args[0])))) return formattedText(args);
     readsEscapes = !/^%s/.test(staticWordText(args[0]));
     if (line !== null) args = args.slice(1);
     between = end = line ? '\n' : '';
@@ -4542,18 +4623,34 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
     if (use !== null && use !== undefined) state.setFile(files[1], use);
     const fixedText = files.length === 2 ? state.files.text(files[0]) : null;
     if (files.length === 2 && (fixedText !== null || command.executionCertain === true)) state.files.setText(files[1], fixedText);
+    // The last word can be a folder. Then every file keeps its name in there.
+    if (!chargeAnalysisWork(context, files.length)) return;
+    for (const file of files.slice(0, -1)) {
+      const name = file.split('/').pop();
+      if (/^\.{0,2}$/.test(name)) continue;
+      const inFolder = `${files.at(-1)}/${name}`;
+      const moved = state.getFile(file);
+      if (moved !== null && moved !== undefined) state.setFile(inFolder, moved);
+      const text = state.files.text(file);
+      if (text !== null) state.files.setText(inFolder, text);
+    }
     return;
   }
   const candidate = candidates.find(({ baseName }) => INPUT_COPIES.has(baseName) || DATA_READERS.has(baseName));
   if (candidate === undefined || QUIET_COMMANDS.has(candidate.baseName) || DIGEST_COMMANDS.has(candidate.baseName)) return;
   const copies = candidate.baseName === 'cat' && catCopiesStdin(words, candidate.effectiveIndex);
-  if (candidate.baseName === 'cat' && !copies) return;
+  const fromFiles = fileInputUse(command, words, preCommandState, context);
+  const joinsFiles = candidate.baseName === 'cat' && !copies;
+  // `cat a.sh > b.sh` copies a script that this one wrote.
+  const [single, ...others] = joinsFiles ? words.slice(candidate.effectiveIndex + 1) : [];
+  const copiedText = single !== undefined && others.length === 0 ? state.files.text(fileKey(single)) : null;
+  if (joinsFiles && fromFiles === null && copiedText === null) return;
   const targets = candidate.baseName === 'tee' ? [...stdoutTargets, ...teeTargets(words, candidate.effectiveIndex).flatMap((target) => outputTargets(target, null, openFiles, context) ?? [])] : stdoutTargets;
   if (targets.length === 0) return;
   // A function with this name can print something else, or run after the real command did.
   const redefined = context.functionNames.has(candidate.commandName);
   const printsArguments = ARGUMENT_COPIES.has(candidate.baseName);
-  let outputUse = inputUse;
+  let outputUse = strongerUse(joinsFiles ? null : inputUse, fromFiles);
   let fixedOutput = false;
   if (printsArguments) {
     const args = words.slice(candidate.effectiveIndex + 1);
@@ -4572,7 +4669,8 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
   for (const { text, append, force } of targets) {
     const replaces = !redefined && (copies || printsArguments) && identityCertain === true && command.executionCertain === true && !append && (force || !noclobber);
     // A write that may not happen leaves the text from before, so both count.
-    if (fixedText !== null) {
+    if (copiedText !== null && !append) state.files.setText(text, copiedText);
+    else if (fixedText !== null) {
       const before = state.files.text(text);
       state.files.setText(text, { ...fixedText, before, expands: before?.expands === true || /[$`]/.test(fixedText.text) });
     }
@@ -4585,11 +4683,11 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, noclo
   }
 }
 
-/** Attacker text that cat prints because it was previously written to one of its file operands. */
+/** Attacker text that cat, sed or another filter prints because it was previously written to one of its file operands. */
 function fileInputUse(command, words, state, context) {
   if (typeof state.getFile !== 'function') return null;
   const [candidate] = command.classification.candidates;
-  if (candidate === undefined || candidate.baseName !== 'cat' || command.classification.identityCertain !== true) return null;
+  if (candidate === undefined || !INPUT_COPIES.has(candidate.baseName) || command.classification.identityCertain !== true) return null;
   let found = null;
   for (const word of words.slice(candidate.effectiveIndex + 1)) {
     const text = fileKey(word);
@@ -5189,7 +5287,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const operandConsumers = new Map();
     const codeConsumers = new Map();
     const optionConsumers = new Map();
-    for (const candidate of candidates) {
+    const started = candidates.flatMap((candidate) => startedCommands(words, candidate));
+    for (const candidate of [...candidates, ...started]) {
       if (candidate.commandName !== null) {
         const operands = inlineCodeOperands(words, candidate.effectiveIndex, candidate.baseName);
         for (const operand of operands) {
@@ -5311,7 +5410,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         mayRunInBackground(command, words, command.frame === null && command.pipesToNext !== true && persistentOutputs.size === 0, context))) fileStateUncertain = true;
     const canTruncate = !fileStateUncertain && context.depth === 0 && canClearTaint &&
       !command.ownShell && command.closedSubshell === null && frames.every((frame) => frame.ownShell !== true);
-    const truncatedFile = canTruncate ? truncatingRedirection(command, noclobber) : null;
+    const truncatedFile = canTruncate ? truncatingRedirection(command, noclobber, writes) : null;
     if (bareExec) {
       const ownShell = frames.some((frame) => frame.ownShell === true);
       const changes = [];
@@ -5581,18 +5680,20 @@ function analyzeTokens(tokens, state, events, outerContext) {
     }
 
     // Behind the words, as a substitution in one of them can write the file.
-    for (const candidate of candidates) {
+    for (const candidate of [...candidates, ...started]) {
       const source = shellInputSource(words, candidate);
-      if (source === null) continue;
+      if (source === null || (source.file === undefined && started.includes(candidate))) continue;
       const use = source.file !== undefined ? preCommandState.getFile?.(source.file) : source.stdin === true ? stdinInputUse : inputAtFd(source.fd, source.fdUnknown);
       if (useRank(use) === 3) addEvent(events, use.part, use.provenance, 'shell-input', candidate.commandName);
       if (source.file !== undefined) analyzeWrittenScript(words, candidate.effectiveIndex, { name: source.file, index: source.index, direct: false }, preCommandState, events, context);
     }
 
-    const file = runFile(words, resolved, writes, fixedValue);
-    if (file !== null) analyzeWrittenScript(words, resolved.effectiveIndex, { name: file, index: resolved.effectiveIndex, direct: true }, preCommandState, events, context);
-    const fileUse = file === null ? null : state.files.run(file);
-    if (useRank(fileUse) === 3) {
+    for (const candidate of [resolved, ...started]) {
+      const file = runFile(words, candidate, writes, fixedValue);
+      if (file === null) continue;
+      analyzeWrittenScript(words, candidate.effectiveIndex, { name: file, index: candidate.effectiveIndex, direct: true }, preCommandState, events, context);
+      const fileUse = state.files.run(file);
+      if (useRank(fileUse) !== 3) continue;
       addEvent(events, fileUse.part, fileUse.provenance, 'shell-input', 'the shell');
       events.at(-1).scriptFile = shownFile(file);
     }

@@ -998,12 +998,15 @@ class Walk {
     const texts = attributes.flat();
     const isAdvanced = block.binding !== null || texts.length > 0;
     // The parameters that take arguments without a name, in order. Null when that is not known.
-    let order = all.filter(({ isSwitch }) => !isSwitch);
-    if (texts.some((text) => /remaining|parametersetname/.test(text))) order = null;
+    const isRest = attributes.map((list) => list.some((text) => /[(,]valuefromremainingarguments(?:=\$true)?[,)]/.test(text)));
+    // It gets what is left over, whatever its position says.
+    const rest = isRest.filter(Boolean).length === 1 ? all[isRest.indexOf(true)] : null;
+    let order = all.filter((entry) => !entry.isSwitch && entry !== rest);
+    if (texts.some((text) => /parametersetname/.test(text) || (rest === null && /remaining/.test(text)))) order = null;
     else if (texts.some((text) => /[(,]position=/.test(text))) {
       const places = attributes.map((list) => /[(,]position=(\d+)[,)]/.exec(list.join(''))?.[1] ?? null);
       const isClear = attributes.every((list, index) => (places[index] !== null) === /[(,]position=/.test(list.join('')));
-      const placed = all.map((entry, index) => ({ entry, place: Number(places[index] ?? -1) })).filter(({ place }) => place >= 0);
+      const placed = all.map((entry, index) => ({ entry, place: Number(places[index] ?? -1) })).filter(({ entry, place }) => place >= 0 && entry !== rest);
       const isUnique = new Set(placed.map(({ place }) => place)).size === placed.length;
       order = isClear && isUnique ? placed.sort((left, right) => left.place - right.place).map(({ entry }) => entry) : null;
     }
@@ -1011,6 +1014,7 @@ class Walk {
       all,
       isAdvanced,
       order,
+      rest: order === null ? null : rest,
       common: !isAdvanced ? [] : [...COMMON_PARAMETERS, ...(/shouldprocess/.test(block.binding ?? '') ? CHANGE_PARAMETERS : [])],
       piped: parameters.filter((parameter, index) => attributes[index].some((text) => /valuefrompipeline/.test(text))),
       found: new Map(),
@@ -1079,7 +1083,7 @@ class Walk {
       // PowerShell splits these in two.
       if (onlyValues || (!hasColon && !isWhole)) return all();
       const found = this.named(shape, option[1].toLowerCase());
-      if (found === undefined || (found === null && shape.isAdvanced)) return all();
+      if (found === undefined || (found === null && shape.isAdvanced && (shape.rest === null || hasColon))) return all();
       if (found === null) {
         others.push({ value, isOption: true });
         continue;
@@ -1088,12 +1092,12 @@ class Walk {
       let held = isWhole ? NOTHING : value;
       if (isWhole && (hasColon || !found.isSwitch) && index + 1 < items.length) {
         index += 1;
-        if (hasColon && DASHES.includes(items[index].text[0] ?? ' ')) return all();
+        if ((hasColon && DASHES.includes(items[index].text[0] ?? ' ')) || items[index].text === '--') return all();
         held = items[index].value;
       }
       if (found.parameter !== null) give(found.parameter, held);
     }
-    // An option that the function does not know goes to $args with what follows it.
+    // An option that the function does not know goes to $args, or to its parameter for the rest, with what follows it.
     const free = [];
     const args = [];
     for (let index = 0; index < others.length; index += 1) {
@@ -1115,7 +1119,10 @@ class Walk {
       next += 1;
     }
     if (input !== null) for (const parameter of shape.piped) give(parameter, input);
-    return { given, args: join([...args, ...free.slice(next)]), rest: null };
+    const left = [...args, ...free.slice(next)];
+    if (shape.rest === null) return { given, args: join(left), rest: null };
+    if (left.length > 0) give(shape.rest.parameter, join(left, { list: true }));
+    return { given, args: NOTHING, rest: null };
   }
 
   /** `.Invoke(a, b)` goes by the order alone. */
