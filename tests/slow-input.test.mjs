@@ -48,6 +48,7 @@ const INPUTS = {
   'files written under other spellings': ['.github/workflows/a.yml', shellStep(`${Array.from({ length: 20_000 }, (_, i) => `echo "$T" > ./a/../f${i};`).join('')} bash f1`)],
   'one very long path': ['.github/workflows/a.yml', shellStep(`echo "$T" > ${fill('../')}f; bash ${fill('./')}f`)],
   'many changes of the folder': ['.github/workflows/a.yml', shellStep(`${fill('cd a;')} echo "$T" > f; bash ./f; x=$(${fill('cd a;')} cat ./f)`)],
+  'one written file run many times': ['.github/workflows/a.yml', shellStep(`echo "$T" > f; ${fill('./f;')}`)],
   'parentheses in a test': ['.github/workflows/a.yml', shellStep(`[[ ${fill('( ')}`)],
   'right sides of a test': ['.github/workflows/a.yml', shellStep(`[[ a =~ ${fill('x|$T')} ]]`)],
   'nested alternatives': ['.github/workflows/a.yml', shellStep(fill('${T:+'))],

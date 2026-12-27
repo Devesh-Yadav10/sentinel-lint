@@ -14,6 +14,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `--changed` does not count a file that was only converted from CRLF to LF on disk.
 - An MCP `initialize` request without a protocol version gets an error and no longer resets a session that works.
 - `actions/expression-dataflow` follows a script file under another spelling of its path: `echo "$T" > f.sh` and then `. ./f.sh`, `source ./f.sh`, `bash ./f.sh`, `bash "$PWD/f.sh"` or `bash dir/../f.sh`. It also follows `cd`, `pushd` and `popd` for this, so `dir/f.sh` is `./f.sh` after `cd dir`. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `actions/expression-dataflow` reports a script file with untrusted text that is run by its path, as in `echo "$T" > f.sh; chmod +x f.sh; ./f.sh`, also behind `sudo`, `env` or `exec` and as `"$file"`. A name without a slash is looked up on PATH and is not followed. Reported by [@thecodeworm](https://github.com/thecodeworm).
 
 ## [0.14.1] - 2026-12-26
 

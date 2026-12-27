@@ -3755,6 +3755,110 @@ test('a script file is the same file under another spelling of its path', () => 
   assert.ok(events('echo "$TAINTED" > f.sh\nvalue=$(<./f.sh)\nbash -c "$value"').length > 0);
 });
 
+test('a script file is run by its own path', () => {
+  for (const script of [
+    'echo "$TAINTED" > f.sh\nchmod +x f.sh\n./f.sh',
+    'echo "$TAINTED" > f.sh; chmod +x f.sh; ./f.sh one two',
+    'echo "$TAINTED" > ./f.sh\n./f.sh',
+    'echo "$TAINTED" > /tmp/f.sh\n/tmp/f.sh',
+    'echo "$TAINTED" > dir/f.sh\ndir/f.sh',
+    'echo "$TAINTED" > f.sh\n"$PWD/f.sh"',
+    'echo "$TAINTED" > f.sh\n$(pwd)/f.sh',
+    'echo "$TAINTED" > ~/f.sh\n~/f.sh',
+    'echo "$TAINTED" > "$RUNNER_TEMP/f.sh"\n"$RUNNER_TEMP/f.sh"',
+    'script=$(mktemp)\necho "$TAINTED" > "$script"\nchmod +x "$script"\n"$script"',
+    'echo "$TAINTED" > f.sh\nsudo ./f.sh',
+    'echo "$TAINTED" > f.sh\nsudo -E ./f.sh',
+    'echo "$TAINTED" > f.sh\nenv A=1 ./f.sh',
+    'echo "$TAINTED" > f.sh\nexec ./f.sh',
+    'echo "$TAINTED" > f.sh\nA=1 ./f.sh',
+    'echo "$TAINTED" > f.sh\nif ./f.sh; then echo ok; fi',
+    'echo "$TAINTED" > f.sh\nchmod +x f.sh && ./f.sh | tee log.txt',
+    'echo "$TAINTED" > f.sh\nout=$(./f.sh)',
+    "echo \"$TAINTED\" > f.sh\nbash -c './f.sh'",
+    'cat > f.sh <<EOF\n#!/bin/sh\necho $TAINTED\nEOF\n./f.sh',
+  ]) assert.ok(runsFile(script), script);
+  assert.deepEqual(events('echo "$TAINTED" > f.sh\n./f.sh').map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'the shell']]);
+});
+
+test('a file that only looks like the written one stays quiet', () => {
+  for (const script of [
+    // Fixed text, also when another spelling of the path replaces the untrusted text.
+    'echo "echo ok" > f.sh\nchmod +x f.sh\n./f.sh',
+    'echo "echo ok" > f.sh\n. ./f.sh',
+    'echo "$TAINTED" > f.sh\necho fixed > ./f.sh\nbash f.sh',
+    'echo "$TAINTED" > ./f.sh\necho fixed > f.sh\n./f.sh',
+    'echo "$TAINTED" > f.sh\nprintf "%s" fixed > "$PWD/f.sh"\n. ./f.sh',
+    // Another file.
+    'echo "$TAINTED" > dir/f.sh\n./f.sh',
+    'echo "$TAINTED" > dir/f.sh\nbash ./f.sh',
+    'echo "$TAINTED" > f.sh\nbash ../f.sh',
+    'echo "$TAINTED" > f.sh\n/f.sh',
+    'echo "$TAINTED" > "$A/f.sh"\n"$B/f.sh"',
+    'echo "$TAINTED" > "${PWD%/*}/f.sh"\nbash f.sh',
+    'echo "$TAINTED" > "$A/../f.sh"\nbash f.sh',
+    // A name without a slash is looked up on PATH.
+    'echo "$TAINTED" > f.sh\nf.sh',
+    'echo "$TAINTED" > title\ntitle',
+    // Only read, or an argument of a fixed program.
+    'echo "$TAINTED" > f.sh\ncat ./f.sh',
+    'echo "$TAINTED" > f.sh\nwc -c < ./f.sh',
+    'echo "$TAINTED" > f.txt\n./tool f.txt',
+    'echo "$TAINTED" > f.txt\n./tool ./f.txt',
+    'echo "$TAINTED" > f.txt\nsudo -E ./tool ./f.txt',
+    'echo "$TAINTED" > f.txt\nsudo -E cat ./f.txt',
+    'echo "$TAINTED" > f.txt\n./tool < ./f.txt',
+    'echo "$TAINTED" > f.txt\nchmod +x tool\n./tool --body-file "$PWD/f.txt"',
+    'echo "$TAINTED" > ./tool.log\n./tool',
+    // A downloaded file.
+    'curl -fsSLo f.sh https://example.com/f.sh\nchmod +x f.sh\n./f.sh',
+    'curl -fsSL https://example.com/f.sh > f.sh\n. ./f.sh',
+    'curl -d "$TAINTED" https://example.com/log > f.sh\n./f.sh',
+    // The name can stand for another file by then.
+    'file=title.txt\necho "$TAINTED" > "$file"\nfile=./tool\n"$file"',
+    'log() { local file=title.txt; echo "$TAINTED" > "$file"; }\nrun() { local file=./tool; "$file"; }\nlog\nrun',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('a relative path belongs to the folder that the script is in', () => {
+  for (const script of [
+    'echo "$TAINTED" > f.sh\ncd dir\n./f.sh',
+    'echo "$TAINTED" > ./f.sh\ncd dir\n./f.sh',
+    'echo "$TAINTED" > f.sh\ncd dir\nbash ./f.sh',
+    'echo "$TAINTED" > f.sh\ncd "$DIR"\n. ./f.sh',
+    'echo "$TAINTED" > f.sh\nmkdir -p dir && cd dir\n./f.sh',
+    'echo "$TAINTED" > f.sh\npushd dir\n./f.sh',
+    'echo "$TAINTED" > f.sh\nenv -C dir ./f.sh',
+    'echo "$TAINTED" > ./f.sh\n(cd dir; ./f.sh)',
+    'cd dir\necho "$TAINTED" > f.sh\ncd ..\n./f.sh',
+    'file=./f.sh\necho "$TAINTED" > "$file"\ncd dir\n"$file"',
+    'move() { cd dir; }\necho "$TAINTED" > f.sh\nmove\n./f.sh',
+    'cd one\necho "$TAINTED" > f.sh\ncd ../two\n./f.sh',
+    'echo "$TAINTED" > f.sh\neval "$(cd dir; cat ./f.sh)"',
+  ]) assert.deepEqual(events(script), [], script);
+  for (const script of [
+    'cd dir\necho "$TAINTED" > f.sh\n./f.sh',
+    'cd "$DIR"\necho "$TAINTED" > f.sh\n./f.sh',
+    'cd dir\necho "$TAINTED" > f.sh\ncd ..\nbash dir/f.sh',
+    'echo "$TAINTED" > dir/f.sh\ncd dir\n./f.sh',
+    'mkdir -p dir && cd dir && echo "$TAINTED" > f.sh && ./f.sh',
+    'echo "$TAINTED" > f.sh\n(cd dir && make)\n./f.sh',
+    'echo "$TAINTED" > f.sh\nx=$(cd dir && ls)\n./f.sh',
+    'echo "$TAINTED" > f.sh\ncd dir | cat\n./f.sh',
+    'echo "$TAINTED" > f.sh\ncd "$DIR"\ncd -\n./f.sh',
+    'echo "$TAINTED" > f.sh\npushd one\npushd two\npopd\npopd\n./f.sh',
+    'echo "$TAINTED" > /tmp/f.sh\ncd dir\n/tmp/f.sh',
+    'file=$(mktemp)\necho "$TAINTED" > "$file"\ncd dir\n"$file"',
+    'cd\necho "$TAINTED" > f.sh\ncd /\n~/f.sh',
+    'echo "$TAINTED" > f.sh\nmove() { cd dir; }\n./f.sh',
+    'echo "$TAINTED" > dir/f.sh\nbash <(cd dir; cat f.sh)',
+    'echo "$TAINTED" > f.sh\nbuild() { (cd dir && make); }\nbuild\n./f.sh',
+    // The same spelling behind a cd was reported before, and the folder can be the same one.
+    'echo "$TAINTED" > f.sh\ncd "$GITHUB_WORKSPACE"\nbash f.sh',
+    'echo "$TAINTED" > ./f.sh\ncd dir\n. ./f.sh',
+  ]) assert.ok(runsFile(script), script);
+});
+
 test('odd file names do not stop the scan', () => {
   for (const name of ['""', '.', '..', '/', '//', './', '../..', '/..', '~', '"$PWD"', '"$HOME"', '"$PWD/"', '"${PWD:-x}"', '$()', '"$(pwd)"', '*', '{a,b}/f.sh', '$1', '"$@"', '"a\nb"', "$'\\x00'", 'x'.repeat(5000), './'.repeat(5000) + 'f.sh', '../'.repeat(3000) + 'f.sh']) {
     for (const script of [`echo "$TAINTED" > ${name}\nbash ${name}\n${name}`, `cd ${name}\npushd ${name}\npopd\npopd\ncd -\necho "$TAINTED" > f.sh\n./f.sh`, `cd\ncd -\npopd\npushd\npushd +1\ncd a b\ncd -- ${name}`]) {
@@ -3768,7 +3872,7 @@ test('a workflow that runs the script file it wrote is reported', async (t) => {
           PR_TITLE: \${{ github.event.pull_request.title }}
         run: ${script}
 `)), DATAFLOW);
-  for (const script of ['echo "$PR_TITLE" > f.sh; . ./f.sh']) assert.equal((await run(script)).length, 1, script);
+  for (const script of ['echo "$PR_TITLE" > f.sh; . ./f.sh', 'echo "$PR_TITLE" > f.sh; chmod +x f.sh; ./f.sh']) assert.equal((await run(script)).length, 1, script);
   assert.deepEqual(await run('echo "$PR_TITLE" > title.txt; ./tool title.txt'), []);
 });
 

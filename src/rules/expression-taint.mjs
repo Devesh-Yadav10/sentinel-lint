@@ -2286,6 +2286,11 @@ class WrittenFiles {
     return this.byPath.has(path) ? this.byPath.get(path) : this.outer?.at(path);
   }
 
+  /** The text of the file that a program run by its path starts. */
+  run(name) {
+    return this.at(filePath(this.folder.path, name, this.fixedValue));
+  }
+
   get(name) {
     const path = filePath(this.folder.path, name, this.fixedValue);
     const written = this.named(name);
@@ -4740,6 +4745,23 @@ function functionsMove(commands) {
     FOLDER_COMMANDS.has(commandResolution(command.classification).commandName));
 }
 
+/**
+ * The name of the file that a command runs by its path, as in `./f.sh`, or
+ * null. A name without a slash is looked up on PATH.
+ */
+function runFile(words, { effectiveIndex }, writes) {
+  const word = words[effectiveIndex];
+  if (word === undefined) return null;
+  // A name with more than one value can stand for another file here.
+  const isPlain = word.parts.every((part) => (part.kind === 'var'
+    ? part.arrayOperation !== true && (part.arraySubscript ?? null) === null && (writes.names.get(part.name)?.count ?? 0) < 2
+    : part.name === undefined));
+  const name = fileKey(word);
+  if (!isPlain || !/^\u0000|\//.test(name)) return null;
+  // `env -C DIR` starts it in another folder.
+  return words.slice(0, effectiveIndex).some((before) => /^(?:-C|--chdir)/.test(staticWordText(before) ?? '')) ? null : name;
+}
+
 function analyzeTokens(tokens, state, events, outerContext) {
   const commands = splitSimpleCommands(tokens, outerContext.bashArrays);
   attachFrameRedirections(commands);
@@ -5248,6 +5270,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
         analyzeNestedShellCode(word, nested, events, context, null);
       }
     }
+
+    const file = runFile(words, resolved, writes);
+    const fileUse = file === null ? null : state.files.run(file);
+    if (useRank(fileUse) === 3) addEvent(events, fileUse.part, fileUse.provenance, 'shell-input', 'the shell');
 
     const defines = command.operatorsBehind[0] === '(' && command.operatorsBehind[1] === ')';
     const moves = callsFunction ? context.functionsMove && !defines : FOLDER_COMMANDS.has(resolved.commandName);
