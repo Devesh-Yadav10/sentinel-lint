@@ -4105,7 +4105,7 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, openFiles, preCo
   if (candidate === undefined || QUIET_COMMANDS.has(candidate.baseName) || DIGEST_COMMANDS.has(candidate.baseName)) return;
   const copies = candidate.baseName === 'cat' && catCopiesStdin(words, candidate.effectiveIndex);
   if (candidate.baseName === 'cat' && !copies) return;
-  const targets = candidate.baseName === 'tee' ? [...stdoutTargets, ...teeTargets(words, candidate.effectiveIndex).flatMap((target) => outputTargets(target, null, openFiles, context))] : stdoutTargets;
+  const targets = candidate.baseName === 'tee' ? [...stdoutTargets, ...teeTargets(words, candidate.effectiveIndex).flatMap((target) => outputTargets(target, null, openFiles, context) ?? [])] : stdoutTargets;
   if (targets.length === 0) return;
   // A function with this name can print something else, or run after the real command did.
   const redefined = context.functionNames.has(candidate.commandName);

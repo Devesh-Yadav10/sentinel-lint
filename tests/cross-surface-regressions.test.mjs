@@ -3578,6 +3578,12 @@ test('a filter that names its files does not read a redirected one', () => {
   }
 });
 
+test('running out of work inside tee keeps the findings from before it', () => {
+  const opened = Array.from({ length: 200 }, (_, index) => `test -f a && exec 3>> log${index}`).join('\n');
+  const script = `bash -c "$TAINTED"\n${opened}\necho "$TAINTED" | tee${' /dev/fd/3'.repeat(200)}`;
+  assert.ok(events(script).some(({ consumer }) => consumer === 'bash'));
+});
+
 test('an unknown stdout descriptor keeps the file from before it', () => {
   for (const script of [
     'echo "$TAINTED" >fixture.sh >&$out',
