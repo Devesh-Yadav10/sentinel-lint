@@ -17,7 +17,7 @@ import {
 } from './helpers.mjs';
 import { getMember, stringValue } from '../json-pos.mjs';
 import { collectMcpCredentials } from './mcp-credentials.mjs';
-import { buildMcpToxicGraph, filesystemServerArgumentScope, packageNameOf } from './mcp-graph.mjs';
+import { buildMcpToxicGraph, canonicalRegistryPackageSpec, filesystemServerArgumentScope, packageNameOf } from './mcp-graph.mjs';
 
 const DOCS = 'docs/rules.md#';
 
@@ -42,10 +42,18 @@ export function collectInsecureUrls(text) {
   return urls;
 }
 
+const EXACT_REGISTRY_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
 export function isPinnedPackageSpec(spec) {
   const trimmed = String(spec).trim();
   if (trimmed.length === 0) return true;
   if (/^(?:https?:|git\+|file:|\.{1,2}\/|\/)/i.test(trimmed)) return true;
+
+  const registry = canonicalRegistryPackageSpec(trimmed);
+  if (registry !== null) {
+    if (registry.version === null) return false;
+    return EXACT_REGISTRY_VERSION.test(registry.version.replace(/^=?v?/, ''));
+  }
 
   let version;
   if (trimmed.startsWith('@')) {
