@@ -102,6 +102,11 @@ for 1 GB of text. A `maxFiles` above 100,000 raises the 1 GB, by 10 KB for each 
 A report holds up to 300,000 findings, or fewer when Node.js has less than about 1.8 GB of
 memory. With more (`finding-scan-limit`), those with the lowest severity are left out first.
 
+Many small Kubernetes, Compose, GitLab or CircleCI files can make a scan about three times
+slower once their parsed form takes more than 15 percent of that memory, because each rule
+then reads them again. In one test this began at about 10 MB of short manifests with 2 GB.
+Nothing is left out. More memory for Node.js makes such a scan fast again.
+
 Folders such as `node_modules`, `dist` and `vendor` are skipped. In a folder named
 `build` only Dockerfiles are read, at any depth, because such a folder can hold
 source or output. Folders in it that are too deep, cannot be read or are over the
