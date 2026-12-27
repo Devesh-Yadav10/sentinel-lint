@@ -14,7 +14,7 @@ import { promises as fs, realpathSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { applyBaseline, BaselineError, formatBaseline, loadBaseline } from './baseline.mjs';
+import { applyBaseline, BaselineError, COPY_LEFT, copyKey, formatBaseline, heldCopies, knownLeftNotice, loadBaseline, withCopies } from './baseline.mjs';
 import { ChangedError, changedSince, filterChanged } from './changed.mjs';
 import { explainRule, ExplainError } from './explain.mjs';
 import { serveMcp } from './mcp.mjs';
@@ -25,7 +25,7 @@ import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
 import { BASELINE_NAME, firstFindings, nextStep } from './reporters/overview.mjs';
 import { formatOmissions, needsOverview } from './reporters/terminal.mjs';
 import { readRepositoryName } from './repository-name.mjs';
-import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
+import { applyFixes, byPosition, FIXABLE_RULE, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
 import { ApiSettingsError, createLookup, readApiSettings } from './github-refs.mjs';
 import { formatPinJson, formatPinSummary, isPinComplete, planPins, scanUnpinned } from './pin.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
@@ -66,7 +66,8 @@ Scan options:
   --plugin <file>        Load an extra rule module, repeatable
   --max-findings <n>     Cap the findings printed by the terminal reporter
   -q, --quiet            Print only the summary line
-  --baseline <file>      Fail only on findings that are not in this baseline
+  --baseline <file>      Fail only on findings that are not in this baseline, and
+                         let --fix and pin leave the known ones alone
   --changed[=ref]        Report and fail only on findings in files changed
                          against ref (default HEAD), plus staged and untracked
                          files. Use the = form when a path follows the flag
@@ -77,7 +78,8 @@ Scan options:
   --fix-dry-run          Print the changes --fix would make and write nothing
   --color / --no-color   Force ANSI colors on or off
 
-Pin options (also --format terminal or json, --config and --quiet):
+Pin options (also --baseline, --changed, --include, --exclude, --config, --quiet
+and --format json):
   --write                Change the files instead of printing a diff
   --branches             Pin branches such as main too, not only tags
                          GITHUB_TOKEN or GH_TOKEN raises the request limit.
@@ -295,17 +297,21 @@ export function parseArgv(argv) {
   options.target = positionals.length === 1 ? positionals[0] : null;
   options.command = options.command ?? 'scan';
 
-  if (options.command !== 'scan' && (options.include.length > 0 || options.exclude.length > 0)) {
-    throw new UsageError(`--include and --exclude are only valid for scan`);
+  const readsFiles = options.command === 'scan' || options.command === 'pin';
+  if (!readsFiles && (options.include.length > 0 || options.exclude.length > 0)) {
+    throw new UsageError('--include and --exclude are only valid for scan and pin');
   }
   if (options.command !== 'scan' && options.plugins.length > 0) {
     throw new UsageError('--plugin is only valid for scan');
   }
-  if (options.command !== 'scan' && (options.baseline !== null || options.writeBaseline !== null)) {
-    throw new UsageError('--baseline and --write-baseline are only valid for scan');
+  if (!readsFiles && options.baseline !== null) {
+    throw new UsageError('--baseline is only valid for scan and pin');
   }
-  if (options.command !== 'scan' && options.changed !== null) {
-    throw new UsageError('--changed is only valid for scan');
+  if (options.command !== 'scan' && options.writeBaseline !== null) {
+    throw new UsageError('--write-baseline is only valid for scan');
+  }
+  if (!readsFiles && options.changed !== null) {
+    throw new UsageError('--changed is only valid for scan and pin');
   }
   if (options.baseline !== null && options.writeBaseline !== null) {
     throw new UsageError('--baseline and --write-baseline cannot be used together');
@@ -405,9 +411,29 @@ export function incompleteNotice(result, limit = 10) {
   return `${lines.join('\n')}\n`;
 }
 
-/** Plan the edits for a scan. A single file named through a link stays as it is. */
-async function planScanFixes(target, scanned, config) {
-  const plan = planFixes(scanned, { maxFileSize: config.maxFileSize });
+/**
+ * Plan the edits for some findings of a scan. Equal copies that a baseline
+ * cannot tell apart are all repaired or all left. A single file named through a
+ * link stays as it is.
+ */
+async function planScanFixes(target, scanned, wanted, config) {
+  let findings = wanted.filter((finding) => finding.ruleId === FIXABLE_RULE);
+  const held = [];
+  let plan;
+  for (;;) {
+    plan = planFixes({ ...scanned, findings }, { maxFileSize: config.maxFileSize });
+    const place = (entry) => `${entry.file}:${entry.line}:${entry.column}`;
+    const reasons = new Map(plan.skipped.map((entry) => [place(entry), entry.reason]));
+    const keys = heldCopies(findings, (finding) => reasons.has(place(finding)));
+    if (keys.size === 0) break;
+    // Without them the plan for the rest can differ, so it is made again.
+    for (const finding of findings) {
+      const { file, line, column } = finding;
+      if (keys.has(copyKey(finding))) held.push({ file, line, column, reason: reasons.get(place(finding)) ?? COPY_LEFT });
+    }
+    findings = findings.filter((finding) => !keys.has(copyKey(finding)));
+  }
+  plan.skipped = [...plan.skipped, ...held].sort(byPosition);
   const stat = await fs.lstat(target);
   if (!stat.isSymbolicLink() || (await fs.stat(target)).isDirectory()) return plan;
   const refused = plan.fixed.map(({ file, line, column }) => ({ file, line, column, reason: 'the scan path is a link to a file' }));
@@ -480,18 +506,17 @@ async function openTarget(options, io) {
     ...(options.config === null ? {} : { configPath: options.config }),
   });
   writeWarnings(io, configResult.warnings);
-  return { target, stat, configResult };
-}
-
-async function commandScan(options, io) {
-  const { target, stat, configResult } = await openTarget(options, io);
-
   const config = {
     ...configResult.config,
     include: [...configResult.config.include, ...options.include],
     exclude: [...configResult.config.exclude, ...options.exclude],
     failOn: options.failOn ?? configResult.config.failOn,
   };
+  return { target, stat, configResult, config };
+}
+
+async function commandScan(options, io) {
+  const { target, stat, configResult, config } = await openTarget(options, io);
 
   const resolvePath = (value) => (value === null ? null : path.resolve(io.cwd, value));
   const baselinePath = resolvePath(options.baseline);
@@ -519,9 +544,14 @@ async function commandScan(options, io) {
   const rules = await loadRulesForScan(configResult, options.plugins);
   let scanned = await scan({ root: target, config, rules });
   let fixDiff = null;
-  let staleBefore = null;
+  // The baseline runs on the full result so known findings stay known even
+  // when --changed later hides them; the filter is the last step.
+  const compare = (found) => (baseline === null ? found : applyBaseline(found, baseline));
+  const limit = (found) => (changedPaths === null ? found : filterChanged(found, changedPaths));
   if (options.fix || options.fixDryRun) {
-    let plan = await planScanFixes(target, changedPaths === null ? scanned : filterChanged(scanned, changedPaths), config);
+    const before = limit(compare(scanned));
+    const wanted = withCopies(before);
+    let plan = await planScanFixes(target, before, wanted, config);
     if (options.fixDryRun) {
       fixDiff = formatFixDiff(plan.files);
     } else {
@@ -533,20 +563,14 @@ async function commandScan(options, io) {
         }
       }
       plan = await applyFixes(await fs.realpath(scanFolder), plan);
-      if (plan.files.length > 0) {
-        // Report what is on disk now, not what the first scan saw. An entry is
-        // not stale because its finding was just fixed.
-        if (baseline !== null) staleBefore = applyBaseline(scanned, baseline).baseline.stale;
-        scanned = await scan({ root: target, config, rules });
-      }
+      // Report what is on disk now, not what the first scan saw.
+      if (plan.files.length > 0) scanned = await scan({ root: target, config, rules });
     }
     write(io.stderr, formatFixSummary(plan, { dryRun: options.fixDryRun, quiet: options.quiet }));
+    write(io.stderr, knownLeftNotice(before, wanted, FIXABLE_RULE, 'fix').text);
   }
-  // The baseline runs on the full result so known findings stay known even
-  // when --changed later hides them; the filter is the last step.
-  const fullResult = baseline === null ? scanned : applyBaseline(scanned, baseline);
-  if (staleBefore !== null) fullResult.baseline.stale = staleBefore;
-  const result = changedPaths === null ? fullResult : filterChanged(fullResult, changedPaths);
+  const fullResult = compare(scanned);
+  const result = limit(fullResult);
 
   const threshold = config.failOn ?? DEFAULT_CONFIG.failOn;
   const format = options.format ?? 'terminal';
@@ -554,7 +578,7 @@ async function commandScan(options, io) {
   const screen = isTTY === true && (options.output === null || options.output === '-') ? { rows, columns } : {};
   let overview = {};
   if (format === 'terminal' && fixDiff === null && !options.quiet && needsOverview(result, screen)) {
-    const plan = await planScanFixes(target, { ...result, findings: firstFindings(result) }, config);
+    const plan = await planScanFixes(target, result, withCopies(result, firstFindings(result)), config);
     overview = {
       next: nextStep(result, {
         scan: { ...scanOptions(options), ...(options.failOn === null ? {} : { failOn: options.failOn }) },
@@ -566,9 +590,11 @@ async function commandScan(options, io) {
       repository: (stat.isDirectory() ? await readRepositoryName(target) : null) ?? undefined,
     };
   }
+  const fixable = format === 'agent' && fixDiff === null ? (await planScanFixes(target, result, withCopies(result), config)).fixed.length : 0;
   const report = fixDiff ?? formatReport(format, result, {
     screen,
     ...overview,
+    fixable,
     version: VERSION,
     quiet: options.quiet,
     color: options.color ?? undefined,
@@ -642,12 +668,16 @@ async function commandScan(options, io) {
  * unlike in a scan: the same command can do more when it runs again.
  */
 async function commandPin(options, io) {
-  const { target, stat, configResult: { config } } = await openTarget(options, io);
+  const { target, stat, config } = await openTarget(options, io);
   if (!stat.isDirectory() && (await fs.lstat(target)).isSymbolicLink()) {
     throw new UsageError('the pin path is a link to a file. Give the path of the real file instead');
   }
   const lookup = createLookup(readApiSettings(io.env), io.fetch);
-  const result = await scanUnpinned(target, config);
+  const baseline = options.baseline === null ? null : await loadBaseline(path.resolve(io.cwd, options.baseline), options.baseline);
+  const changed = options.changed === null ? null : await changedSince(target, options.changed);
+  let result = await scanUnpinned(target, config);
+  if (baseline !== null) result = applyBaseline(result, baseline);
+  if (changed !== null) result = filterChanged(result, changed.files);
   if (result.rules.length === 0) writeWarnings(io, ['actions/unpinned-action is off in the configuration, so there is nothing to pin']);
   let plan = await planPins(result, lookup, { branches: options.branches, maxFileSize: config.maxFileSize });
   if (options.write) plan = await applyFixes(await fs.realpath(stat.isDirectory() ? target : path.dirname(target)), plan);
@@ -655,7 +685,7 @@ async function commandPin(options, io) {
   const show = { write: options.write, quiet: options.quiet, host: lookup.host, stats: lookup.stats };
   if (options.format === 'json') write(io.stdout, formatPinJson(plan, result, show));
   else if (!options.write) write(io.stdout, formatFixDiff(plan.files));
-  write(io.stderr, formatPinSummary(plan, show));
+  write(io.stderr, formatPinSummary(plan, result, show));
   if (!result.complete) write(io.stderr, incompleteNotice(result));
 
   if (!isPinComplete(plan, result)) return EXIT_CODES.incomplete;

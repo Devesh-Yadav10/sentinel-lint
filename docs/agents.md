@@ -12,14 +12,17 @@ sentinel-lint scan . --format agent --changed
 sentinel-lint explain actions/script-injection
 ```
 
-The loop is: scan with `--changed`, read the findings, run `explain` for any
-rule that is unclear, fix the files, then run the exact recheck command printed
-at the end of the report until the verdict is `PASS`. See
-[configuration.md](configuration.md#reports-for-coding-agents) for the format.
+The loop is:
 
-For `actions/unpinned-action`, `sentinel-lint pin . --format json` looks up the commits and
-`sentinel-lint pin . --write` writes them. It is the only command that uses the
-network. See [pinning actions](configuration.md#pinning-actions).
+1. Scan with `--changed`.
+2. When the report has a part `fix with a command`, run those commands and read
+   the diff. `sentinel-lint pin` is the only one that uses the network. See
+   [pinning actions](configuration.md#pinning-actions).
+3. Fix the other findings by hand. Run `explain` for a rule that is unclear.
+4. Run the exact command printed at the end of the report until the verdict is
+   `PASS`.
+
+See [configuration.md](configuration.md#reports-for-coding-agents) for the format.
 
 ## Untrusted repositories: the MCP server
 

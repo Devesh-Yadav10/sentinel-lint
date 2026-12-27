@@ -281,6 +281,12 @@ test('one network failure only ends its own lookup, two in a row end the run', a
   assert.deepEqual(report.pinned.map(({ uses }) => uses), ['octo/build@v4']);
   assert.deepEqual(report.left.map(({ code }) => code), ['lookup-failed', 'lookup-failed', 'not-looked-up', 'not-looked-up']);
   assert.deepEqual([report.summary.requests, report.left[0].reason], [4, 'api.github.com could not be reached (TimeoutError)']);
+
+  // An answer that is refused is an answer, so the failures around it are not in a row.
+  const large = await fakeApi(t, () => [200, ' '.repeat(20 * 1024 * 1024 + 1)]);
+  const mixed = { fetch: (url, init) => (url.pathname.includes('/c/') ? large.fetch(url, init) : Promise.reject(new TypeError('fetch failed'))) };
+  const apart = await makeTree(t, { [FILE]: steps('octo/a@v1', 'octo/c@v1', 'octo/d@v1') });
+  assert.doesNotMatch((await runPin([], apart, mixed)).stderr, /stopped/);
 });
 
 test('the token goes to the API host only and is never printed', async (t) => {
@@ -363,9 +369,99 @@ test('files are written like --fix writes them', async (t) => {
   assert.equal(await readFile(path.join(root, FILE), 'utf8'), `${text}# new\n`);
 });
 
+test('the commands in the agent report repair what they promise, also with --changed', async (t) => {
+  const inject = '      - run: echo "${{ github.event.issue.title }}"\n';
+  const old = '.github/workflows/old.yml';
+  const root = await makeTree(t, { 'SECURITY.md': '# Security\n', [old]: steps('octo/build@v4'), [FILE]: steps() });
+  const git = (...args) => assert.equal(spawnSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', ...args], { cwd: root }).status, 0);
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-qm', 'start');
+  await writeFile(path.join(root, FILE), steps('octo/build@v4', 'octo/both@main') + inject);
+
+  const api = await fakeApi(t);
+  const call = async (argv) => {
+    const stdout = captureStream();
+    const code = await run(argv, { stdout, stderr: captureStream(), cwd: root, env: {}, fetch: api.fetch });
+    return { code, text: stdout.text() };
+  };
+  const first = await call(['scan', '.', '--format', 'agent', '--changed']);
+  assert.match(first.text, /pins actions to commits \(2 findings\)[^]*repairs script injection \(1 finding\)/);
+  const commands = [...first.text.split('## findings')[0].matchAll(/^sentinel-lint (.+)$/gm)].filter(([, line]) => /^(?:pin|scan) /.test(line)).map(([, line]) => line.split(' '));
+  assert.deepEqual(commands.map(([name]) => name), ['pin', 'scan']);
+  await call(commands[0]);
+  const last = await call(commands[1]);
+  assert.match(last.text, /^# sentinel-lint FAIL: 1 finding /);
+  assert.match(last.text, /octo\/both@main/);
+  assert.doesNotMatch(last.text, /--fix /);
+  assert.ok((await readFile(path.join(root, FILE), 'utf8')).includes(`octo/build@${sha(1)} # v4.2.2`));
+  assert.equal(await readFile(path.join(root, old), 'utf8'), steps('octo/build@v4'), 'a file that did not change stays');
+
+  const rest = await runPin(['--changed', '--json'], root, api);
+  assert.deepEqual([JSON.parse(rest.stdout).summary.omittedUnchanged, rest.code], [1, EXIT_CODES.findings]);
+  assert.match(rest.stderr, /would pin 0 places in 0 files, left 1, 1 in unchanged files, /);
+
+  const skipped = await runPin(['--exclude', '**/old.yml', '--include', '**/old.yml'], root, api);
+  assert.match(skipped.stderr, /would pin 0 places/);
+});
+
+test('what a baseline knows is not pinned, fixed or looked up', async (t) => {
+  const inject = '      - run: echo "${{ github.event.issue.title }}"\n';
+  const old = Object.fromEntries(Array.from({ length: 6 }, (_, index) => [`.github/workflows/old${index}.yml`, steps('octo/both@v1', 'octo/build@v4') + inject]));
+  const root = await makeTree(t, { 'SECURITY.md': '# Security\n', ...old });
+  const api = await fakeApi(t);
+  const call = async (line) => {
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const code = await run(line.split(' '), { stdout, stderr, cwd: root, env: {}, fetch: api.fetch });
+    return { code, stdout: stdout.text(), stderr: stderr.text() };
+  };
+  await call('scan . --write-baseline known.json');
+  await writeFile(path.join(root, FILE), steps('octo/build@v4') + inject);
+  // One more of the same in a file with a known one. Nobody can tell which is new, so both are pinned.
+  await writeFile(path.join(root, '.github/workflows/old0.yml'), old['.github/workflows/old0.yml'] + steps('octo/build@v4').slice(HEAD.length));
+
+  const report = (await call('scan . --baseline known.json --format agent')).stdout;
+  assert.match(report, /pins actions to commits \(3 findings\)[^]*repairs script injection \(1 finding\)/);
+  const [pin, fix] = [...report.split('## findings')[0].matchAll(/^sentinel-lint ((?:pin|scan) .+)$/gm)].map(([, line]) => line);
+  const json = JSON.parse((await call(pin.replace('--write', '--json'))).stdout);
+  assert.deepEqual([json.summary.pinned, json.summary.known, json.summary.files], [3, 11, 2]);
+  assert.deepEqual(api.paths(), ['octo/build/git/matching-refs/tags/v4']);
+  const pinned = await call(pin);
+  assert.equal(pinned.code, EXIT_CODES.ok);
+  assert.match(pinned.stderr, /pinned 3 places in 2 files, left 0, 1 request to api\.github\.com\nsentinel-lint: left 11 known findings of actions\/unpinned-action, run without --baseline to pin them\n/);
+  const fixed = await call(fix);
+  assert.equal(fixed.code, EXIT_CODES.ok);
+  assert.match(fixed.stdout, /^# sentinel-lint PASS/);
+  assert.match(fixed.stderr, /fixed 1 finding in 1 file/);
+  for (const [name, text] of Object.entries(old)) {
+    if (!name.endsWith('old0.yml')) assert.equal(await readFile(path.join(root, name), 'utf8'), text);
+  }
+  assert.equal((await call('pin . --baseline missing.json')).code, EXIT_CODES.usage);
+  assert.equal((await call('pin .')).code, EXIT_CODES.findings);
+});
+
+test('equal copies are pinned together, or none when one cannot be, so a new one is never hidden', async (t) => {
+  const root = await makeTree(t, { 'SECURITY.md': '# Security\n', [FILE]: steps('octo/build@v4') });
+  const api = await fakeApi(t);
+  const call = (...argv) => run(argv, { stdout: captureStream(), stderr: captureStream(), cwd: root, env: {}, fetch: api.fetch });
+  await call('scan', '.', '--write-baseline', 'known.json');
+  const flow = `${steps('octo/build@v4')}      - {uses: octo/build@v4}\n`;
+  await writeFile(path.join(root, FILE), flow);
+  const held = await runPin(['--write', '--baseline', 'known.json'], root, api);
+  assert.equal(held.code, EXIT_CODES.findings);
+  assert.match(held.stderr, /:7:15 octo\/build@v4: an equal finding in this file was left[^]*:8:\d+ octo\/build@v4: the line is written in a YAML form/);
+  assert.equal(await readFile(path.join(root, FILE), 'utf8'), flow);
+  assert.equal(await call('scan', '.', '--baseline', 'known.json'), EXIT_CODES.findings);
+
+  await writeFile(path.join(root, FILE), steps('octo/build@v4', './own', 'octo/build@v4'));
+  assert.equal((await runPin(['--write', '--baseline', 'known.json'], root, api)).code, EXIT_CODES.ok);
+  assert.ok(!(await readFile(path.join(root, FILE), 'utf8')).includes('@v4'));
+});
+
 test('pin refuses options that it does not have', () => {
   assert.deepEqual([parseArgv(['pin', 'x', '--write', '--branches']).write, parseArgv(['pin']).write], [true, false]);
-  for (const argv of [['scan', '--write'], ['--branches'], ['pin', '--fix'], ['pin', '--output', 'x'], ['pin', '--sarif'], ['pin', '--format', 'agent'], ['pin', '--fail-on', 'off'], ['pin', '--changed']]) {
+  for (const argv of [['scan', '--write'], ['--branches'], ['pin', '--fix'], ['pin', '--output', 'x'], ['pin', '--sarif'], ['pin', '--format', 'agent'], ['pin', '--fail-on', 'off'], ['rules', '--changed'], ['pin', '--write-baseline', 'x'], ['rules', '--include', 'x']]) {
     assert.throws(() => parseArgv(argv), UsageError, argv.join(' '));
   }
 });

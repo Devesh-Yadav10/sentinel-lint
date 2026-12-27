@@ -522,8 +522,10 @@ export interface RecheckSpec {
 export interface AgentOptions {
   version?: string;
   failOn?: string;
-  /** Normalized scan options for the closing command, or false to omit the block. */
+  /** Normalized scan options for the commands in the report, or false to omit them. */
   recheck?: RecheckSpec | false;
+  /** How many of the findings --fix can repair, from planFixes(). */
+  fixable?: number;
 }
 
 export declare function formatAgent(result: ScanResult, options?: AgentOptions): string;

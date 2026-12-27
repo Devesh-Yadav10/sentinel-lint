@@ -119,7 +119,10 @@ export function createLookup(settings, fetchFn) {
         else await response.body?.cancel();
         hasFailed = false;
       } catch (error) {
-        if (error instanceof LookupError) throw error;
+        if (error instanceof LookupError) {
+          hasFailed = false;
+          throw error;
+        }
         // One failure can be chance. After two in a row the others would only wait as well.
         const stop = hasFailed;
         hasFailed = true;

@@ -8,6 +8,7 @@
  * parameter: this module never opens a connection.
  */
 
+import { COPY_LEFT, copyKey, heldCopies, knownLeftNotice, withCopies } from './baseline.mjs';
 import { DEFAULT_CONFIG } from './config.mjs';
 import { scan } from './engine.mjs';
 import { applyEdits, byPosition, passesCheck, REASONS } from './fix.mjs';
@@ -103,7 +104,7 @@ function readPlaces(source, findings) {
   else if (/\r(?!\n)|[\u0085\u2028\u2029]/.test(text)) wholeFile = REASONS.lineBreaks;
   else if (yaml.errors.length > 0 || limited) wholeFile = 'the YAML of the file could not be read';
 
-  return findings.map(({ file, line, column }) => {
+  const items = findings.map(({ file, line, column }) => {
     const key = `${line}:${column}`;
     const spec = specs.get(key) ?? null;
     const place = { file, line, column, uses: spec };
@@ -124,6 +125,9 @@ function readPlaces(source, findings) {
     const edits = ({ commit, version }) => [{ start: end - parts.ref.length, end, text: commit }, comment(version)];
     return { place, ...parts, edits };
   });
+  const left = new Set(findings.filter((_, index) => items[index].code !== undefined));
+  const keys = heldCopies(findings, (finding) => left.has(finding));
+  return items.map((item, index) => (item.code === undefined && keys.has(copyKey(findings[index])) ? { place: item.place, code: 'not-editable', reason: COPY_LEFT } : item));
 }
 
 /** True when only the wanted refs changed and the rule is quiet about them. */
@@ -154,7 +158,9 @@ function planFile(source, items, maxFileSize) {
 }
 
 /**
- * Plan the edits for a result of scanUnpinned. Nothing is written.
+ * Plan the edits for a result of scanUnpinned. Nothing is written. Findings that
+ * a baseline knows are left alone and not looked up, except equal copies of a
+ * new one.
  *
  * @param {object} result
  * @param {{lookUp: Function}} lookup From createLookup().
@@ -163,7 +169,7 @@ function planFile(source, items, maxFileSize) {
  */
 export async function planPins(result, lookup, { branches = false, maxFileSize = DEFAULT_CONFIG.maxFileSize } = {}) {
   const byFile = new Map();
-  for (const finding of result.findings) {
+  for (const finding of withCopies(result)) {
     if (!byFile.has(finding.file)) byFile.set(finding.file, []);
     byFile.get(finding.file).push(finding);
   }
@@ -206,7 +212,7 @@ export function isPinComplete(plan, result) {
 }
 
 /** What was pinned and what was left, for stderr. */
-export function formatPinSummary(plan, { write, quiet, host, stats }) {
+export function formatPinSummary(plan, result, { write, quiet, host, stats }) {
   const out = [];
   const place = (entry) => `${singleLine(entry.file)}:${entry.line}:${entry.column}${entry.uses === null ? '' : ` ${singleLine(entry.uses)}`}`;
   const line = (text) => out.push(`sentinel-lint: ${text}\n`);
@@ -218,11 +224,12 @@ export function formatPinSummary(plan, { write, quiet, host, stats }) {
   }
   if (stats.stopped !== null) line(`stopped, ${notAsked} ${plural(notAsked, 'place')} not looked up: ${stats.stopped}`);
   const count = plan.fixed.length;
+  const omitted = result.summary.omittedUnchanged;
   line(
-    `${write ? 'pinned' : 'would pin'} ${count} ${plural(count, 'place')} in ${plan.files.length} ${plural(plan.files.length, 'file')}, left ${plan.skipped.length}, `
+    `${write ? 'pinned' : 'would pin'} ${count} ${plural(count, 'place')} in ${plan.files.length} ${plural(plan.files.length, 'file')}, left ${plan.skipped.length}, ${omitted === undefined ? '' : `${omitted} in unchanged files, `}`
       + `${stats.requests} ${plural(stats.requests, 'request')} to ${host}${write || count === 0 ? '' : '. Pass --write to change the files'}`,
   );
-  return out.join('');
+  return out.join('') + knownLeftNotice(result, withCopies(result), RULE, 'pin').text;
 }
 
 /** The same for programs. `reportVersion` changes when a field changes its meaning. */
@@ -236,6 +243,8 @@ export function formatPinJson(plan, result, { write, host, stats }) {
       complete: isPinComplete(plan, result),
       pinned: plan.fixed.length,
       left: plan.skipped.length,
+      ...(result.baseline === undefined ? {} : { known: knownLeftNotice(result, withCopies(result), RULE, 'pin').count }),
+      ...(result.summary.omittedUnchanged === undefined ? {} : { omittedUnchanged: result.summary.omittedUnchanged }),
       files: plan.files.length,
       host,
       requests: stats.requests,
