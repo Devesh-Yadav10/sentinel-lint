@@ -272,6 +272,8 @@ export interface ScanOptions {
   rules?: readonly Rule[];
   /** The root is a checked real path. It is refused when a link leads elsewhere by now. */
   pinned?: boolean;
+  /** Most findings of the whole scan. The option --max-findings of the command line only caps what is printed. */
+  findingLimit?: number;
 }
 
 export interface FixedFinding {
@@ -458,6 +460,8 @@ export declare function walkRepository(
   options?: {
     maxFileSize?: number;
     maxFiles?: number;
+    /** Bytes that the texts of all files may take in memory. */
+    maxText?: number;
     maxDepth?: number;
     include?: string[];
     exclude?: string[];
