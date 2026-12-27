@@ -18,6 +18,7 @@
 import { isUtf8 } from 'node:buffer';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_CONFIG } from './config.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { isDockerfile, securitySurface } from './surfaces.mjs';
 import { compareText as compareStrings } from './text.mjs';
@@ -64,6 +65,9 @@ const DOCKERFILE_ONLY_DIR = 'build';
 // Read early as well, or a file limit would report a policy that exists as missing.
 const POLICY_FILE = /^(?:\.github\/|docs\/)?security\.md$/i;
 const MAX_ENTRIES = 1_000_000;
+// The texts of all files stay in memory, so they have a limit too: 1 GB, and more
+// only when maxFiles is raised above its default.
+const TEXT_BYTES_PER_FILE = 10_000;
 const SAMPLE_BYTES = 8192;
 
 function stripBom(text) {
@@ -146,7 +150,8 @@ export async function reportFolder(target) {
  * @param {string} root Absolute or relative scan root, either a directory or one file.
  * @param {object} [options]
  * @param {number} [options.maxFileSize] Bytes, default 1048576.
- * @param {number} [options.maxFiles] Default 20000.
+ * @param {number} [options.maxFiles] Default 100000.
+ * @param {number} [options.maxText] Bytes of all files together, default 1 GB or 10 KB for each of maxFiles.
  * @param {number} [options.maxDepth] Default 32.
  * @param {string[]} [options.include] Whitelist globs, empty means everything.
  * @param {string[]} [options.exclude] Extra ignore globs.
@@ -166,7 +171,8 @@ export async function walkRepository(root, options = {}) {
   }
 
   const maxFileSize = options.maxFileSize ?? 1024 * 1024;
-  const maxFiles = options.maxFiles ?? 20000;
+  const maxFiles = options.maxFiles ?? DEFAULT_CONFIG.maxFiles;
+  const maxText = options.maxText ?? Math.max(maxFiles, DEFAULT_CONFIG.maxFiles) * TEXT_BYTES_PER_FILE;
   const maxDepth = options.maxDepth ?? 32;
   const include = options.include ?? [];
   const exclude = options.exclude ?? [];
@@ -372,15 +378,17 @@ export async function walkRepository(root, options = {}) {
   }
 
   candidates.sort((left, right) => Number(right.first) - Number(left.first) || compareStrings(left.relative, right.relative));
-  let budget = maxFiles;
+  let textBytes = 0;
   for (let index = 0; index < candidates.length; index += 1) {
-    if (budget <= 0) {
+    if (files.length >= maxFiles || textBytes >= maxText) {
       stats.limitReached = true;
       workflowsRead = false;
-      notRead('file-limit', `stopped after ${maxFiles} files; ${candidates.length - index} files were not read`);
+      const missing = `${candidates.length - index} files were not read`;
+      if (files.length >= maxFiles) notRead('file-limit', `stopped after ${maxFiles} files; ${missing}`);
+      else notRead('text-limit', `stopped after ${Math.floor(textBytes / 1e6)} MB of text in ${files.length} files; ${missing}`);
       break;
     }
-    if (await load(candidates[index].relative, candidates[index].absolute)) budget -= 1;
+    if (await load(candidates[index].relative, candidates[index].absolute)) textBytes += files.at(-1).size;
     else leftOut(candidates[index].relative, candidates[index].absolute);
   }
 

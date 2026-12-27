@@ -155,6 +155,18 @@ test('the file limit stops the walk and reports it', async (t) => {
   assert.ok(walked.diagnostics.some((entry) => entry.code === 'file-limit'));
 });
 
+test('the limit for the text of all files stops the walk, reports it and reads security files first', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a'.repeat(60), 'b.txt': 'b'.repeat(60), 'c.txt': 'c'.repeat(60), 'z/Dockerfile': 'FROM a\n' });
+  const read = async (maxText) => {
+    const walked = await walkRepository(root, { maxText });
+    return [walked.files.map((file) => file.path), walked.stats.limitReached, walked.workflowsRead, walked.diagnostics];
+  };
+  assert.deepEqual(await read(60), [['a.txt', 'z/Dockerfile'], true, false, [
+    { code: 'text-limit', message: 'stopped after 0 MB of text in 2 files; 2 files were not read', incomplete: true },
+  ]]);
+  assert.deepEqual(await read(188), [['a.txt', 'b.txt', 'c.txt', 'z/Dockerfile'], false, true, []]);
+});
+
 test('a missing root throws a clear error', async () => {
   await assert.rejects(() => walkRepository('/definitely/not/a/real/path'), /not a directory|ENOENT/);
 });

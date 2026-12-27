@@ -20,7 +20,7 @@ commas are accepted.
   "trustedArtifactOnlyScratchStages": ["artifacts"],
   "trustedActionsLockEnforcement": false,
   "maxFileSize": 1048576,
-  "maxFiles": 20000
+  "maxFiles": 100000
 }
 ```
 
@@ -71,8 +71,8 @@ and internal errors still do.
 
 A scan is incomplete when a finding could be missing:
 
-- more than `maxFiles` files, more than a million files and folders in total, or
-  folders deeper than 32 levels
+- more than `maxFiles` files, which is 100,000 by default, more than 1 GB of text,
+  more than a million files and folders in total, or folders deeper than 32 levels
 - a file or folder that cannot be read
 - a workflow, action, Dockerfile, Compose file, Kubernetes manifest, CircleCI config, agent
   instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
@@ -88,7 +88,10 @@ limit or put paths that you do not want to check into `exclude`. Files that
 are excluded, binary files and other large files do not make a scan incomplete.
 
 Security relevant files are read before all others, so `maxFiles` never hides
-them behind ordinary files. Folders such as `node_modules`, `dist` and `vendor`
+them behind ordinary files. The texts of all files stay in memory during a scan.
+A `maxFiles` above 100,000 raises the limit for the text too, by 10 KB for each
+file, and Node.js may need more memory then, as in
+`NODE_OPTIONS=--max-old-space-size=8192`. Folders such as `node_modules`, `dist` and `vendor`
 are skipped. In a folder named `build` only Dockerfiles are read, at any depth,
 because such a folder can hold source or output. Folders in it that are too deep,
 cannot be read or are over the limit for files and folders are left out and do not

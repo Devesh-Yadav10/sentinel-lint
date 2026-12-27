@@ -69,6 +69,32 @@ test('workflows are read before other files when the file limit is small', async
   assert.match(result.incomplete[0].message, /stopped after 1 files; 2 files were not read/);
 });
 
+test('a scan of more than 20,000 files is complete, and its last file is read', async (t) => {
+  const root = await makeTree(t, { ...POLICY, 'z.js': 'eval(input);\n' });
+  for (let folder = 0; folder < 21; folder += 1) {
+    await mkdir(path.join(root, `d${folder}`));
+    await Promise.all(Array.from({ length: 1000 }, (_, index) => writeFile(path.join(root, `d${folder}`, `${index}.txt`), 'a\n')));
+  }
+  const result = await scan({ root });
+  assert.deepEqual([result.complete, result.stats.filesScanned, result.stats.limitReached], [true, 21_002, false]);
+  assert.deepEqual(result.findings.map(({ ruleId, file }) => `${ruleId} ${file}`), ['repo/dangerous-eval z.js']);
+});
+
+test('rules get the lines of a file on demand', async (t) => {
+  const seen = [];
+  const rule = defineRule({
+    id: 'team/lines', title: 't', category: 'repo', severity: 'warning', rationale: 'r', fix: 'f', appliesTo: ['*.txt'],
+    check(ctx) {
+      const { lines, lineCount } = ctx;
+      seen.push([ctx.path, lines, lineCount, { ...ctx }.lines === lines]);
+      return [{ line: lineCount, message: 'here' }];
+    },
+  });
+  const result = await scanTree(t, { 'a.txt': 'a\nb' }, { rules: [rule] });
+  assert.deepEqual(seen, [['a.txt', ['a', 'b'], 2, true]]);
+  assert.deepEqual(result.findings.map(({ line }) => line), [2]);
+});
+
 test('CLI exits 4 for an incomplete scan, and findings still win', async (t) => {
   const root = await makeTree(t, { ...POLICY, 'a.txt': 'a\n', '.sentinelrc.json': '{"maxFiles": 1}' });
   const clean = await cli(['scan', '.'], root);

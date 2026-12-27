@@ -506,8 +506,10 @@ export async function scan(options = {}) {
         path: file.path,
         file,
         text: file.text,
-        lines: linesFor(file),
-        lineCount: linesFor(file).length,
+        // Split on demand, because no built in rule needs them and those of all files
+        // take much memory.
+        get lines() { return linesFor(file); },
+        get lineCount() { return linesFor(file).length; },
         root: walked.root,
         config,
         files: walked.files,
