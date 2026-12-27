@@ -371,6 +371,12 @@ export interface TerminalOptions {
   maxFindings?: number;
   quiet?: boolean;
   configPath?: string;
+  /** Size of the terminal, when the report goes to one. */
+  screen?: { rows?: number; columns?: number };
+  /** The command to name below a report that fills more than one screen. */
+  next?: { text: string; command: string } | null;
+  /** owner/name of the scanned repository on github.com, when it is known. */
+  repository?: string;
 }
 
 export interface JsonOptions {

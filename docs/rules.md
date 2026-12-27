@@ -617,6 +617,12 @@ the exemption. `ENTRYPOINT`,
 named final stage never receives the literal-scratch shortcut. The artifact
 suppression never applies to `container/explicit-root-user`.
 
+Without that setting, a last literal `FROM scratch` stage with nothing but
+`COPY`, `ADD`, `ARG` and `LABEL` is reported as `info` with a note. Such an
+image has no command of its own, so a program in it only runs when somebody
+names it, as in `docker run IMAGE PROGRAM`. Every other instruction keeps the
+`warning`.
+
 The rule also recognizes a narrow external non-root contract: the image must
 be exactly the configured repository, or below a configured namespace prefix
 ending in `/`, or under the built in `gcr.io/distroless/` prefix. Its tag must

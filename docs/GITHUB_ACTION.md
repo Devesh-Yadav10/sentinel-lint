@@ -193,6 +193,11 @@ Every completed scan appends a compact markdown table to
 names and plugin messages cannot inject HTML, links or Markdown or break the
 table. Text from the repository cannot start a workflow command in the log.
 
+The table has room for 20 findings. When there are more, the most severe ones
+come first, new ones before those that the baseline knows. Below it stand one
+line per rule and the actions that are not pinned, each once with the number of
+places that use it.
+
 ## SARIF details
 
 The log is SARIF 2.1.0 and lists every rule under `tool.driver.rules`.

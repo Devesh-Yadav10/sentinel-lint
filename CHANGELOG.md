@@ -8,9 +8,12 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - `actions/script-injection`, `actions/github-script-injection`, `actions/env-file-injection` and `actions/expression-dataflow` tell text that anyone can write from workflow and action inputs that only the project itself sets. Those are now a `warning` with a note that says why. The calls in the repository are followed for this. An input that gets, for example, a pull request title or a step output from one of them keeps the severity of the rule, and the note names the file and line of the call. With `--fail-on error`, or `fail-on: high` in the GitHub Action, the warnings no longer fail the build. Name the rule in the config, as in `"actions/script-injection": "critical"`, to keep one severity for all. Baselines stay valid.
 - `actions/script-injection`, `actions/github-script-injection` and `actions/env-file-injection` no longer report an input that can only be true, false or a number, as `actions/expression-dataflow` already did.
+- `container/missing-non-root-user` reports a last stage `FROM scratch` that only takes files as `info` with a note, because such an image has no command that could run as root.
 
 ### Added
 
+- A text report that fills more than one screen ends with an overview: the critical and error findings to fix first with file and line, one line per rule with its count, and one command that helps next. `actions/unpinned-action` lists each action once there, with the number of places that use it, and counts the actions of the scanned repository itself separately when its git remote is on github.com. Shorter reports, `--quiet`, the other formats and the exit codes stay the same.
+- The step summary of the GitHub Action shows the most severe findings first when it has no room for all of them, and adds one table by rule and one of the actions that are not pinned.
 - A finding can carry a `note`, shown in every report format. A rule of a plugin can set it, and can report some findings with its `lesserSeverity`.
 
 ## [0.14.2] - 2026-12-26
