@@ -1493,8 +1493,8 @@ test('a value that sed writes into a script file is followed', () => {
   runs(['sed -i "s|VERSION|$T|" deploy.sh; chmod +x deploy.sh; ./deploy.sh']);
   // An address stands in front of the command.
   for (const address of ['/^hosts=/', '/images:/', '/a/,/tags/', '1,/paths/', '3', '$', '\\|s/a|', '/x/!', '/a\\/s\\/b/']) {
-    runs([`sed -i "${address.replace('$', '\\$')}s/x/$T/" f.sh; bash f.sh`, `sed -i "${address.replace('$', '\\$')}{s|a|b|;s|x|$T|}" f.sh; bash f.sh`]);
-    runsNot([`sed -i "${address.replace('$', '\\$')}s/$T/latest/" f.sh; bash f.sh`]);
+    runs([`sed -i "${address.replaceAll('$', '\\$')}s/x/$T/" f.sh; bash f.sh`, `sed -i "${address.replaceAll('$', '\\$')}{s|a|b|;s|x|$T|}" f.sh; bash f.sh`]);
+    runsNot([`sed -i "${address.replaceAll('$', '\\$')}s/$T/latest/" f.sh; bash f.sh`]);
   }
   // A backslash in front of a mark, also in double quotes.
   runs(['sed -i "s/a\\/b/$T/" f.sh; bash f.sh', 'sed -i "s|a\\|b|$T|" f.sh; bash f.sh', 'sed -i "s/a/b\\/$T/" f.sh; bash f.sh', 'sed -i "s/a\\\\/b/$T/" f.sh; bash f.sh', `sed -i 's/a\\/b/'"$T"'/' f.sh; bash f.sh`]);
