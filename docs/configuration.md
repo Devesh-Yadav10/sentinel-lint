@@ -287,8 +287,8 @@ line. The command is `--fix-dry-run` when `--fix` can repair some of them,
 suggested with `--changed` or `--max-findings`, which leave findings out of the
 report, when a file named `sentinel-baseline.json` is there already, or when the
 configuration lowered a rule that is critical or error on its own. Findings that a
-baseline knows are not counted. The lists
-are shorter on a small terminal. In a log or a file, more than 50 lines count as
+baseline knows are not counted. At most five
+actions are named, and the lists are shorter on a small terminal. In a log or a file, more than 50 lines count as
 one screen. `--quiet` prints no overview, and the other formats never have one.
 
 An action counts as one of the repository itself when its name is the address

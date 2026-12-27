@@ -9,6 +9,7 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
+import { analyzeCmdTaint, startsWithDelayedExpansion } from './cmd-taint.mjs';
 import { describeExpression, findExpressions, isFixedPath, joinSources, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
 import { judgeScript } from './input-sources.mjs';
 import { analyzePowerShellTaint } from './powershell-taint.mjs';
@@ -271,13 +272,18 @@ const CODE_KINDS = new Set(['dangerous-consumer', 'interpreter-code', 'prompt-ex
 /** GitHub runs a step without a shell setting in sh when the job has a container. */
 function shellNameOf(step) {
   const { shell, reader, explicit } = shellScope(step);
-  return reader === 'powershell' ? reader : shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
+  return reader !== 'posix' ? reader : shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
 }
+
+/** True when cmd reads !NAME! from the first line on. */
+const isDelayed = (step) => shellScope(step).reader === 'cmd' && startsWithDelayedExpansion(step.shell ?? step.jobShell ?? step.workflowShell);
 
 /** Unsafe uses of these variables in a script of the step. */
 function analyzeStep(step, script, names) {
   const taint = names.map((name) => ({ name, sourceEnv: name }));
-  if (shellScope(step).reader === 'powershell') return analyzePowerShellTaint(script, taint);
+  const { reader } = shellScope(step);
+  if (reader === 'powershell') return analyzePowerShellTaint(script, taint);
+  if (reader === 'cmd') return analyzeCmdTaint(script, taint, { delayed: isDelayed(step) });
   return analyzeShellTaint(script, taint, { shell: shellNameOf(step), noclobber: startsWithNoclobber(step) });
 }
 
@@ -286,13 +292,25 @@ function unsafeName(step, run, names) {
   if (step === null || shellScope(step).reader === null) return names[0];
   // The same script with the same variables gives the same answer.
   run.unsafeNames ??= new Map();
-  const key = `${shellNameOf(step)}|${startsWithNoclobber(step)}|${names.join(' ')}`;
+  const key = `${shellNameOf(step)}|${startsWithNoclobber(step)}|${isDelayed(step)}|${names.join(' ')}`;
   if (!run.unsafeNames.has(key)) {
     const { events, diagnostics } = analyzeStep(step, run.text ?? run.value, names);
     const unsafe = new Set(events.map((event) => event.sourceEnv));
     run.unsafeNames.set(key, diagnostics.length > 0 ? names[0] : names.find((name) => unsafe.has(name)));
   }
   return run.unsafeNames.get(key);
+}
+
+function cmdMessage({ kind, consumer, sourceEnv, copied, copyName }) {
+  const value = copied ? `cmd variable "${copyName}" (a copy of step env variable "${sourceEnv}")` : `step env variable "${sourceEnv}"`;
+  const advice = `Use shell: pwsh or bash and pass "${sourceEnv}" as data in that shell.`;
+  if (kind === 'command-word') {
+    return `Tainted ${value} chooses the command that cmd runs. Name the command in the script. ${advice}`;
+  }
+  if (kind === 'interpreter-code') {
+    return `Tainted ${value} becomes part of the code that ${consumer} reads. Quoting in cmd cannot protect code passed to another parser. ${advice}`;
+  }
+  return `Tainted ${value} is expanded before ${consumer} parses the command line. Double quotes do not protect this expansion. ${advice}`;
 }
 
 const expressionDataflow = defineRule({
@@ -334,7 +352,7 @@ const expressionDataflow = defineRule({
       const shellName = shellNameOf(step);
       // The same anchored script with the same env and shell gives the same answer.
       const noclobber = startsWithNoclobber(step);
-      const key = `${step.run.node.start}|${shellName}|${noclobber}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
+      const key = `${step.run.node.start}|${shellName}|${noclobber}|${isDelayed(step)}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
       const judge = (sourceEnv, runsText) => judgeScript(ctx, step.scope.get(sourceEnv.toLowerCase()), step.scope, step.run.text, (names) => (runsText ? names[0] : unsafeName(step, step.run, names)));
       if (analyzed.has(key)) {
         // The values can still come from somewhere else in this job.
@@ -378,6 +396,7 @@ const expressionDataflow = defineRule({
         const copiedName = first.copied ? first.copyName ?? first.variableName : null;
         let message;
         if (reader === 'powershell') message = powerShellMessage(first);
+        else if (reader === 'cmd') message = cmdMessage(first);
         else if (first.kind === 'interpreter-option') {
           const text = first.copied ? `shell variable "${copiedName}", a copy of step env variable "${sourceEnv}",` : `step env variable "${sourceEnv}"`;
           if (/^(?:lua|perl|rscript)/.test(first.consumer)) {

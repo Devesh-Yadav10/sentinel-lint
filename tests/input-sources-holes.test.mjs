@@ -407,3 +407,26 @@ test('an expression next to text of an outsider keeps the severity', async (t) =
   for (const script of [`await exec.exec(\`./x ${input} \${process.env.B}\`)`, `await exec.exec(\`./x \${process.env["B"]} ${input}\`)`, `f(process.env, "${input}")`, `await exec.exec(\`./x ${input} \${context.payload.pull_request.title}\`)`]) assert.equal(await js(script), 'critical', script);
   assert.equal(await js(`await exec.exec("./x", ["${input}", process.env.A])`), 'warning');
 });
+
+test('cmd steps are judged in the same way', async (t) => {
+  const step = (script, env = '') => `      - shell: cmd\n        env:\n          A: \${{ inputs.text }}\n${env}        run: |\n          ${script.replace(/\n/g, '\n          ')}\n`;
+  const lines = async (tree) => byRule(await scanTree(t, tree), DATAFLOW).map(({ severity, note }) => `${severity} ${note}`);
+  const result = (on, script, env) => lines({ [`${FLOW}a.yml`]: flow(on, step(script, env)) });
+  const byHand = /^warning Only someone with write access/;
+  for (const script of ['echo "%A%"', 'echo %a%', 'set "X=%A%"\necho %X%']) assert.match((await result(BY_HAND, script)).join(), byHand, script);
+  // The same step, called with the title of a pull request, or started by a script in a folder that is not scanned.
+  const called = flow('  workflow_call:\n    inputs: {text: {type: string}}', step('echo "%A%"'));
+  const caller = 'on: pull_request_target\npermissions: {}\njobs:\n  a:\n    uses: ./.github/workflows/a.yml\n    with:\n      text: ${{ github.event.pull_request.title }}\n';
+  assert.match((await lines({ [`${FLOW}a.yml`]: called, [`${FLOW}b.yml`]: caller })).join(), /^error Outside contributors can reach this input: /);
+  const byScript = await lines({ [`${FLOW}a.yml`]: flow(BY_HAND, step('echo "%A%"')), 'build/go.cmd': 'gh workflow run a.yml -f "text=a | %1"\n' });
+  assert.match(byScript.join(), /^error Not known who writes this input: build\/go\.cmd:1 can start this workflow/);
+  // The worst source of a joined text counts, in any spelling of its name.
+  const both = `${BY_HAND}\n  issue_comment:`;
+  const outside = '          B: ${{ github.event.comment.body }}\n';
+  for (const script of ['set "X=%A% %b%"\necho %X%', 'echo %A% %github_head_ref%', 'echo %A% %B%', 'echo %B% %A%', 'cmd /c "x %A% %B%"', 'setlocal EnableDelayedExpansion\ncmd /c x !B! !A!', 'setlocal EnableDelayedExpansion\necho %A%\ncmd /c echo !B!']) {
+    const found = await result(both, script, outside);
+    assert.ok(found.length > 0 && found.every((line) => line.startsWith('error ')), script);
+  }
+  const apart = await result(both, 'echo %A%', outside);
+  assert.match(apart.join(), byHand);
+});
