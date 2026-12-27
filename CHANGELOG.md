@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-27
+
 ### Added
 
 - `sentinel-lint pin` looks up the commit behind the tag of each action that `actions/unpinned-action` reports and shows the change as a diff, as in `uses: owner/repo@<commit> # v4.2.2`. `--write` changes the files, `--branches` pins branches such as `main` too, and `--format json` gives a list for programs. It is the only command that uses the network: it asks `api.github.com`, or the server in `GITHUB_API_URL`, about the owner, repository and ref of each action and sends nothing else from the files. `GITHUB_TOKEN` or `GH_TOKEN` is optional. Scans stay offline.
@@ -421,7 +423,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.0...v0.14.1
