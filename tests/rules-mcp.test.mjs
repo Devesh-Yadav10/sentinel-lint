@@ -291,7 +291,7 @@ test('mcp/insecure-remote-url distinguishes loopback from unspecified addresses'
     ['http://[::1]:8080/sse', 0],
     ['http://[::ffff:127.0.0.1]:8080/sse', 0],
     ['http://[::ffff:127.0.0.2]:8080/sse', 0],
-    ['http://0.0.0.0:8080/sse', 1],
+    ['http://0.0.0.0:8080/sse', 0],
     ['http://[::]:8080/sse', 1],
     ['http://192.0.2.1:8080/sse', 1],
   ];

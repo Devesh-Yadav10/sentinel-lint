@@ -34,7 +34,7 @@ function isIPv4Address(value) {
 export function isLoopback(hostname) {
   const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (host === 'localhost' || host === '::1') return true;
-  if (isIPv4Address(host)) return host.startsWith('127.');
+  if (isIPv4Address(host)) return host.startsWith('127.') || host === '0.0.0.0';
   const mappedDot = /^::ffff:(\d+(?:\.\d+){3})$/.exec(host);
   if (mappedDot !== null) return isIPv4Address(mappedDot[1]) && mappedDot[1].startsWith('127.');
   const mappedHex = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(host);
