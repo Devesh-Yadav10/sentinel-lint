@@ -22,7 +22,7 @@ import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.m
 import { resolveRules, scan } from './engine.mjs';
 import { assertValidGlob } from './globs.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
-import { BASELINE_NAME, firstFindings, nextStep } from './reporters/overview.mjs';
+import { BASELINE_NAME, firstFindings, nextStep, openFindings } from './reporters/overview.mjs';
 import { formatOmissions, needsOverview } from './reporters/terminal.mjs';
 import { readRepositoryName } from './repository-name.mjs';
 import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
@@ -77,7 +77,7 @@ Scan options:
   --fix-dry-run          Print the changes --fix would make and write nothing
   --color / --no-color   Force ANSI colors on or off
 
-Pin options (also --format terminal or json, --config and --quiet):
+Pin options (also --changed, --include, --exclude, --config, --quiet and --format json):
   --write                Change the files instead of printing a diff
   --branches             Pin branches such as main too, not only tags
                          GITHUB_TOKEN or GH_TOKEN raises the request limit.
@@ -295,8 +295,9 @@ export function parseArgv(argv) {
   options.target = positionals.length === 1 ? positionals[0] : null;
   options.command = options.command ?? 'scan';
 
-  if (options.command !== 'scan' && (options.include.length > 0 || options.exclude.length > 0)) {
-    throw new UsageError(`--include and --exclude are only valid for scan`);
+  const readsFiles = options.command === 'scan' || options.command === 'pin';
+  if (!readsFiles && (options.include.length > 0 || options.exclude.length > 0)) {
+    throw new UsageError('--include and --exclude are only valid for scan and pin');
   }
   if (options.command !== 'scan' && options.plugins.length > 0) {
     throw new UsageError('--plugin is only valid for scan');
@@ -304,8 +305,8 @@ export function parseArgv(argv) {
   if (options.command !== 'scan' && (options.baseline !== null || options.writeBaseline !== null)) {
     throw new UsageError('--baseline and --write-baseline are only valid for scan');
   }
-  if (options.command !== 'scan' && options.changed !== null) {
-    throw new UsageError('--changed is only valid for scan');
+  if (!readsFiles && options.changed !== null) {
+    throw new UsageError('--changed is only valid for scan and pin');
   }
   if (options.baseline !== null && options.writeBaseline !== null) {
     throw new UsageError('--baseline and --write-baseline cannot be used together');
@@ -480,18 +481,17 @@ async function openTarget(options, io) {
     ...(options.config === null ? {} : { configPath: options.config }),
   });
   writeWarnings(io, configResult.warnings);
-  return { target, stat, configResult };
-}
-
-async function commandScan(options, io) {
-  const { target, stat, configResult } = await openTarget(options, io);
-
   const config = {
     ...configResult.config,
     include: [...configResult.config.include, ...options.include],
     exclude: [...configResult.config.exclude, ...options.exclude],
     failOn: options.failOn ?? configResult.config.failOn,
   };
+  return { target, stat, configResult, config };
+}
+
+async function commandScan(options, io) {
+  const { target, stat, configResult, config } = await openTarget(options, io);
 
   const resolvePath = (value) => (value === null ? null : path.resolve(io.cwd, value));
   const baselinePath = resolvePath(options.baseline);
@@ -566,9 +566,11 @@ async function commandScan(options, io) {
       repository: (stat.isDirectory() ? await readRepositoryName(target) : null) ?? undefined,
     };
   }
+  const fixable = format === 'agent' && fixDiff === null ? (await planScanFixes(target, { ...result, findings: openFindings(result) }, config)).fixed.length : 0;
   const report = fixDiff ?? formatReport(format, result, {
     screen,
     ...overview,
+    fixable,
     version: VERSION,
     quiet: options.quiet,
     color: options.color ?? undefined,
@@ -642,12 +644,14 @@ async function commandScan(options, io) {
  * unlike in a scan: the same command can do more when it runs again.
  */
 async function commandPin(options, io) {
-  const { target, stat, configResult: { config } } = await openTarget(options, io);
+  const { target, stat, config } = await openTarget(options, io);
   if (!stat.isDirectory() && (await fs.lstat(target)).isSymbolicLink()) {
     throw new UsageError('the pin path is a link to a file. Give the path of the real file instead');
   }
   const lookup = createLookup(readApiSettings(io.env), io.fetch);
-  const result = await scanUnpinned(target, config);
+  const changed = options.changed === null ? null : await changedSince(target, options.changed);
+  let result = await scanUnpinned(target, config);
+  if (changed !== null) result = filterChanged(result, changed.files);
   if (result.rules.length === 0) writeWarnings(io, ['actions/unpinned-action is off in the configuration, so there is nothing to pin']);
   let plan = await planPins(result, lookup, { branches: options.branches, maxFileSize: config.maxFileSize });
   if (options.write) plan = await applyFixes(await fs.realpath(stat.isDirectory() ? target : path.dirname(target)), plan);

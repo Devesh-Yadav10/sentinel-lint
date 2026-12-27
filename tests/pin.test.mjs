@@ -363,9 +363,41 @@ test('files are written like --fix writes them', async (t) => {
   assert.equal(await readFile(path.join(root, FILE), 'utf8'), `${text}# new\n`);
 });
 
+test('the commands in the agent report repair what they promise, also with --changed', async (t) => {
+  const inject = '      - run: echo "${{ github.event.issue.title }}"\n';
+  const old = '.github/workflows/old.yml';
+  const root = await makeTree(t, { 'SECURITY.md': '# Security\n', [old]: steps('octo/build@v4'), [FILE]: steps() });
+  const git = (...args) => assert.equal(spawnSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=a', '-c', 'user.email=a@example.invalid', ...args], { cwd: root }).status, 0);
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-qm', 'start');
+  await writeFile(path.join(root, FILE), steps('octo/build@v4', 'octo/both@main') + inject);
+
+  const api = await fakeApi(t);
+  const call = async (argv) => {
+    const stdout = captureStream();
+    const code = await run(argv, { stdout, stderr: captureStream(), cwd: root, env: {}, fetch: api.fetch });
+    return { code, text: stdout.text() };
+  };
+  const first = await call(['scan', '.', '--format', 'agent', '--changed']);
+  assert.match(first.text, /pins actions to commits \(2 findings\)[^]*repairs script injection \(1 finding\)/);
+  const commands = [...first.text.split('## findings')[0].matchAll(/^sentinel-lint (.+)$/gm)].filter(([, line]) => /^(?:pin|scan) /.test(line)).map(([, line]) => line.split(' '));
+  assert.deepEqual(commands.map(([name]) => name), ['pin', 'scan']);
+  await call(commands[0]);
+  const last = await call(commands[1]);
+  assert.match(last.text, /^# sentinel-lint FAIL: 1 finding /);
+  assert.match(last.text, /octo\/both@main/);
+  assert.doesNotMatch(last.text, /--fix /);
+  assert.ok((await readFile(path.join(root, FILE), 'utf8')).includes(`octo/build@${sha(1)} # v4.2.2`));
+  assert.equal(await readFile(path.join(root, old), 'utf8'), steps('octo/build@v4'), 'a file that did not change stays');
+
+  const skipped = await runPin(['--exclude', '**/old.yml', '--include', '**/old.yml'], root, api);
+  assert.match(skipped.stderr, /would pin 0 places/);
+});
+
 test('pin refuses options that it does not have', () => {
   assert.deepEqual([parseArgv(['pin', 'x', '--write', '--branches']).write, parseArgv(['pin']).write], [true, false]);
-  for (const argv of [['scan', '--write'], ['--branches'], ['pin', '--fix'], ['pin', '--output', 'x'], ['pin', '--sarif'], ['pin', '--format', 'agent'], ['pin', '--fail-on', 'off'], ['pin', '--changed']]) {
+  for (const argv of [['scan', '--write'], ['--branches'], ['pin', '--fix'], ['pin', '--output', 'x'], ['pin', '--sarif'], ['pin', '--format', 'agent'], ['pin', '--fail-on', 'off'], ['rules', '--changed'], ['rules', '--include', 'x']]) {
     assert.throws(() => parseArgv(argv), UsageError, argv.join(' '));
   }
 });

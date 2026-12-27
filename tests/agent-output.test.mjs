@@ -148,7 +148,7 @@ test('baseline known findings do not fail the verdict and are labelled known', (
   const mixed = { ...result, baseline: { known: 1, new: 1, stale: [] } };
   mixed.findings = [makeFinding({ baselineState: 'unchanged' }), makeFinding({ baselineState: 'new' })];
   const mixedReport = formatAgent(mixed);
-  assert.equal(mixedReport.match(/details:/g).length, 2);
+  assert.equal(mixedReport.match(/^- /gm).length, 2);
 });
 
 test('a finding below the threshold does not fail the verdict', () => {
@@ -162,6 +162,35 @@ test('identical findings at one location are grouped with a count', () => {
   assert.match(report, /\(x3\)/);
   // The details line appears once, not three times.
   assert.equal(report.match(/details:/g).length, 1);
+});
+
+test('the fix of a rule is said once, at its first finding', () => {
+  const findings = [1, 2, 3].map((line) => makeFinding({ line })).concat(makeFinding({ line: 4, ruleId: 'repo/hardcoded-token', fix: 'Rotate it.' }));
+  const report = formatAgent(makeResult({ findings }));
+  assert.equal(report.match(/^ {2}fix: /gm).length, 2);
+  assert.equal(report.match(/^ {2}details: /gm).length, 2);
+  assert.match(report, /:1`: .*\n {2}fix: `Replace it with a parser\.`\n/);
+  assert.match(report, /The fix of a rule stands below its first finding\./);
+  assert.doesNotMatch(formatAgent(makeResult()), /stands below its first finding/);
+});
+
+test('the report names the commands that repair findings, only when there are some', () => {
+  const unpinned = (more) => makeFinding({ ruleId: 'actions/unpinned-action', message: 'Third-party action "a/b@v1" uses ref "v1" but is not commit-pinned', ...more });
+  const recheck = { target: 'my app', changed: 'abc', failOn: 'error', include: ['*.yml'], exclude: ['x/**'], config: 'c.json', baseline: 'b.json', plugins: ['p.mjs'] };
+  const result = makeResult({ findings: [unpinned(), unpinned({ line: 9 })] });
+  const report = formatAgent(result, { recheck, fixable: 1 });
+  assert.match(report, /# pins actions to commits \(2 findings\)/);
+  assert.ok(report.includes("\nsentinel-lint pin 'my app' --write --changed=abc --include '*.yml' --exclude 'x/**' --config c.json\n"));
+  assert.ok(report.includes("\nsentinel-lint scan 'my app' --fix --format agent --changed=abc --fail-on error --include '*.yml' --exclude 'x/**' --config c.json --baseline b.json --plugin p.mjs\n"));
+  assert.ok(report.indexOf('## fix with a command') < report.indexOf('## findings'));
+
+  const nothing = [
+    formatAgent(makeResult()),
+    formatAgent(result, { recheck: false, fixable: 1 }),
+    formatAgent(makeResult({ findings: [unpinned({ message: 'Third-party action "a/b" has no version reference' })] })),
+    formatAgent({ ...result, findings: [unpinned({ baselineState: 'unchanged' })], baseline: { known: 1, new: 0, stale: [] } }),
+  ];
+  for (const text of nothing) assert.doesNotMatch(text, /fix with a command|--write|--fix/);
 });
 
 test('ordering is by severity, then file', () => {
@@ -188,7 +217,7 @@ test('the report caps at 50 groups and says how many are left out', () => {
     findings.push(makeFinding({ line: index + 1, message: `finding number ${index}` }));
   }
   const report = formatAgent(makeResult({ findings }));
-  assert.equal(report.match(/details:/g).length, 50);
+  assert.equal(report.match(/^- /gm).length, 50);
   assert.match(report, /10 more findings not shown/);
   assert.match(report, /--format json/);
 });
@@ -199,7 +228,7 @@ test('the agent and MCP omission counts include every finding in hidden groups',
   for (const recheck of [false, {}]) {
     const report = formatAgent(makeResult({ findings }), { recheck });
     assert.match(report, /54 findings/);
-    assert.equal(report.match(/details:/g).length, 50);
+    assert.equal(report.match(/^- /gm).length, 50);
     assert.match(report, /\(x2\)/);
     assert.match(report, /3 more findings not shown/);
   }

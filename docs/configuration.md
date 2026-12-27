@@ -206,6 +206,7 @@ the diff, and let Dependabot or Renovate bring updates.
 
 It works on what the rule reports: `trustedActions`, `exclude`, ignore comments and a
 rule that is `off` count here too, and `actions/*` and `github/*` stay as they are.
+`--changed`, `--include` and `--exclude` limit the files as in a scan.
 Plugins are never loaded.
 
 ### What is sent
@@ -395,7 +396,9 @@ The first line is the verdict: `PASS`, `FAIL`, or `INCOMPLETE` when part of the
 repository could not be checked, which is never a pass. Then each finding is
 listed once, ordered by severity and file, with the rule id, the position, what
 is wrong, how to fix it and the `sentinel-lint explain` command that explains
-the rule. Identical findings at the same place are grouped with a count. At
+the rule. The last two stand only at the first finding of a rule. When `sentinel-lint pin`
+or `--fix` can repair findings, the commands stand above the list, ready to run for the
+same files. Identical findings at the same place are grouped with a count. At
 most 50 groups are printed. New findings get priority over known ones when
 space runs out. A line says how many findings were left out and that
 `--format json` lists them all. The report ends with the exact command
