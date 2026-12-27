@@ -210,10 +210,10 @@ class EnvScope {
   }
 
   /** Every variable that a script names, or all of them when it can read any. */
-  sourcesIn(script) {
+  sourcesIn(script, isJavaScript = false) {
     // One long script can be asked for again for every command in it.
     this.reads ??= new Map();
-    if (!this.reads.has(script)) this.reads.set(script, this.readSources(script));
+    if (!this.reads.has(script)) this.reads.set(script, this.readSources(script, isJavaScript));
     return this.reads.get(script);
   }
 
@@ -222,10 +222,11 @@ class EnvScope {
     return [...command.matchAll(/\$\{?(?:env:)?([A-Za-z_]\w*)/gi)].some(([, name]) => this.get(name.toLowerCase()) === undefined && !isOfSystem(name));
   }
 
-  readSources(script) {
+  readSources(script, isJavaScript) {
     // The name in NAME=value is written there, not read.
     const text = script.replace(/\$\{\{.*?\}\}/gs, ' ').replace(/(^|[\s"'`;&|(])[A-Za-z_]\w*=(?![=~])/g, '$1 ');
-    if (READS_ANY_ENV.test(text)) return [{ name: null, outsider: this.outsider, inputs: this.inputs, unknown: true }];
+    // The word "env" in a comment is no program.
+    if (READS_ANY_ENV.test(text.replace(/^[ \t]*(?:#|\/\/).*$/gm, ''))) return [{ name: null, outsider: this.outsider, inputs: this.inputs, unknown: true }];
     // PowerShell and cmd do not tell capital letters apart.
     const ignoresCase = /\benv:|%\w+%|!\w+!|GetEnvironmentVariable/i.test(text);
     const found = [];
@@ -236,8 +237,10 @@ class EnvScope {
     }
     // A variable that no env has can come from an earlier step, through GITHUB_ENV.
     if (this.isReplaceable('')) {
-      const own = setNames(script);
-      for (const name of new Set(readNames(text))) if (this.get(name.toLowerCase()) === undefined && !own.has(name) && !isOfSystem(name) && !RUNNER_TEXT.includes(name.toUpperCase())) found.push({ name, ...NOTHING, unknown: true });
+      const own = setNames(isJavaScript ? '' : script);
+      // In JavaScript, ${NAME} is a variable of the script.
+      const names = isJavaScript ? [...text.matchAll(/\bprocess\.env(?:\.|\[\s*['"])(\w+)/g)].map((match) => match[1]) : readNames(text);
+      for (const name of new Set(names)) if (this.get(name.toLowerCase()) === undefined && !own.has(name) && !isOfSystem(name) && !RUNNER_TEXT.includes(name.toUpperCase())) found.push({ name, ...NOTHING, unknown: true });
     }
     // The event in a script of actions/github-script.
     if (/\bcontext\b[^;]{0,40}\bpayload\b|\bpayload\b[^;]{0,40}\bcontext\b/.test(text)) found.push({ name: 'context.payload', outsider: true, inputs: NO_INPUTS, unknown: true });

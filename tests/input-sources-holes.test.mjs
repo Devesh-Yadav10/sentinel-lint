@@ -352,7 +352,7 @@ const OUTSIDE_TEXT = '${{ github.event.pull_request.title }}';
 const STEP_OUTPUT = '${{ steps.meta.outputs.title }}';
 function mixed({ script, shell = 'bash', where = 'step', value = OUTSIDE_TEXT, more = '', key = 'run', uses = '' }) {
   const line = `B: ${value}`;
-  const code = script.replace(/\n/g, '\n          ');
+  const code = script.replace(/\n/g, key === 'run' ? '\n          ' : '\n            ');
   return `on:\n${BY_HAND}\n  pull_request_target:\npermissions: {}\n${where === 'workflow' ? `env:\n  ${line}\n` : ''}jobs:\n  a:\n    runs-on: ubuntu-latest\n${where === 'job' ? `    env:\n      ${line}\n` : ''}    steps:\n      - id: meta\n        run: ./meta.sh\n      - env:\n          A: \${{ inputs.text }}\n${more}${where === 'step' ? `          ${line}\n` : ''}${uses}${key === 'run' ? `        shell: ${shell}\n        run: |\n          ${code}\n` : `        with:\n          script: |\n          ${`  ${code}`}\n`}`;
 }
 const about = async (t, options, ruleId = DATAFLOW) => byRule(await scanTree(t, { [`${FLOW}a.yml`]: mixed(options) }), ruleId);
@@ -410,6 +410,11 @@ test('an expression next to text of an outsider keeps the severity', async (t) =
   const js = (script) => result({ script, key: 'script', uses: '        uses: actions/github-script@v7\n' }, 'actions/github-script-injection');
   for (const script of [`await exec.exec(\`./x ${input} \${process.env.B}\`)`, `await exec.exec(\`./x \${process.env["B"]} ${input}\`)`, `f(process.env, "${input}")`, `await exec.exec(\`./x ${input} \${context.payload.pull_request.title}\`)`]) assert.equal(await js(script), 'critical', script);
   assert.equal(await js(`await exec.exec("./x", ["${input}", process.env.A])`), 'warning');
+  // A variable of an earlier step counts, one of the script itself does not.
+  assert.equal(await js(`await exec.exec(\`./x ${input} \${process.env.FROM_BEFORE}\`)`), 'critical');
+  assert.equal(await js(`const max = "${input}";\n// The env of the job\ncore.info(\`\${max}\`)`), 'warning');
+  assert.equal(await result({ script: `# In the docker env this was on PATH\n./x ${input}` }, SCRIPT), 'warning');
+  assert.equal(await result({ script: `./x ${input} $(env)` }, SCRIPT), 'critical');
 });
 
 test('cmd steps are judged in the same way', async (t) => {

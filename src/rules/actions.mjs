@@ -146,7 +146,7 @@ const scriptInjection = defineRule({
         const snippet = expression.length > 70 ? `${expression.slice(0, 70)}...` : expression;
         addInjection(ctx, model, findings, seen, scalarOffset(node, found.start),
           `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into a shell script. Assign it to env: and use the shell variable instead.`,
-          () => judgeScript(ctx, found.described, scope, node.value, (names) => unsafeName(step, node, names)));
+          () => judgeScript(ctx, found.described, scope, node.value, { pick: (names) => unsafeName(step, node, names) }));
       }
     }
     return findings;
@@ -180,7 +180,7 @@ const githubScriptInjection = defineRule({
           const snippet = text.length > 70 ? `${text.slice(0, 70)}...` : text;
           addInjection(ctx, model, findings, seen, scalarOffset(node, found.start),
             `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into JavaScript run by actions/github-script. Read it from context.payload, or assign it to env: and use process.env instead.`,
-            () => judgeScript(ctx, found.described, step.scope, node.value));
+            () => judgeScript(ctx, found.described, step.scope, node.value, { isJavaScript: true }));
         }
       }
     }
@@ -353,7 +353,7 @@ const expressionDataflow = defineRule({
       // The same anchored script with the same env and shell gives the same answer.
       const noclobber = startsWithNoclobber(step);
       const key = `${step.run.node.start}|${shellName}|${noclobber}|${isDelayed(step)}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
-      const judge = (sourceEnv, runsText) => judgeScript(ctx, step.scope.get(sourceEnv.toLowerCase()), step.scope, step.run.text, (names) => (runsText ? names[0] : unsafeName(step, step.run, names)));
+      const judge = (sourceEnv, runsText) => judgeScript(ctx, step.scope.get(sourceEnv.toLowerCase()), step.scope, step.run.text, { pick: (names) => (runsText ? names[0] : unsafeName(step, step.run, names)) });
       if (analyzed.has(key)) {
         // The values can still come from somewhere else in this job.
         for (const { finding, sourceEnv, runsText, related } of analyzed.get(key)) {

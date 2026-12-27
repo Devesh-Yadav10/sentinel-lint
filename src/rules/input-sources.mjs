@@ -239,11 +239,11 @@ export function judgeSource(ctx, source) {
  * are not known to be written by the project alone, the worst first, and gives the
  * one that counts, or undefined when the script only uses them as data.
  */
-export function judgeScript(ctx, source, scope, script, pick = ([first]) => first) {
+export function judgeScript(ctx, source, scope, script, { pick = ([first]) => first, isJavaScript = false } = {}) {
   const judged = judgeSource(ctx, source);
   if (judged.lesser !== true) return judged;
   const isKnown = (other) => other.outsider === false && !other.unknown && (other.inputs.length === 0 || judgeSource(ctx, other).lesser === true);
-  const others = scope.sourcesIn(script).filter((other) => !isKnown(other));
+  const others = scope.sourcesIn(script, isJavaScript).filter((other) => !isKnown(other));
   if (others.length === 0) return judged;
   if (others[0].name === null) return { note: 'Not known who writes all of this text: the script can read variables that it does not name.' };
   const name = pick([...others.filter((other) => other.outsider), ...others.filter((other) => !other.outsider)].map((other) => other.name));
