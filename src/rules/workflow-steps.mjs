@@ -9,7 +9,7 @@
  */
 
 import { noteLimit } from '../limits.mjs';
-import { EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, withEnvWrites, withMatrixScope } from './expressions.mjs';
+import { EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, readsMore, withEnvWrites, withMatrixScope } from './expressions.mjs';
 import { MAX_YAML_DEPTH, lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 export const MAX_WORKFLOW_LINES = 200000;
@@ -87,6 +87,7 @@ function readNamedValues(yaml, node) {
       valueLine: valuePosition.line,
       valueColumn: valuePosition.column,
       expressions: extractExpressions(source),
+      readsMore: readsMore(value.value),
     });
   }
   return values;
@@ -264,8 +265,8 @@ function readInputDefaults(yaml, parent, take) {
       const value = lastScalar(mapEntries(input.value, 'default'));
       if (name === undefined || value === null) continue;
       if (!take(value)) return defaults;
-      if (!value.value.includes('${{')) continue;
-      defaults.push({ name, ...yaml.position(value.start), expressions: findExpressions(value.value) });
+      if (!value.value.includes('${{') && !readsMore(value.value)) continue;
+      defaults.push({ name, ...yaml.position(value.start), expressions: findExpressions(value.value), readsMore: readsMore(value.value) });
     }
   }
   return defaults;
@@ -468,7 +469,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     if (value === null) return false;
     if (unknownNodes.has(value)) return unknownNodes.get(value);
     let found = depth >= MAX_YAML_DEPTH;
-    if (value.kind === 'scalar') found ||= findExpressions(value.value).some((expression) => describeExpression(expression.text).unknown);
+    if (value.kind === 'scalar') found ||= readsMore(value.value) || findExpressions(value.value).some((expression) => describeExpression(expression.text).unknown);
     else if (!found) found = (value.items ?? value.entries.map((entry) => entry.value)).some((child) => hasUnknownText(child, depth + 1));
     unknownNodes.set(value, found);
     return found;

@@ -15,10 +15,10 @@ Severity meanings:
 
 The title of a pull request is written by anyone. An input is not: it is set by
 the person who starts the workflow by hand, or by the workflow that calls it.
-`actions/script-injection`, `actions/github-script-injection`,
-`actions/env-file-injection` and `actions/expression-dataflow` therefore report a
-finding as a `warning` when all of its text is known, and comes from inputs that
-no outside contributor can write:
+`actions/script-injection`, `actions/env-file-injection` and
+`actions/expression-dataflow` therefore report a finding as a `warning` when it is
+about an input that no outside contributor can write, and when everything else in
+the script is known as well. These inputs are:
 
 - `inputs.NAME` and `github.event.inputs.NAME` in a workflow with
   `workflow_dispatch` and without `workflow_call`, which takes write access to
@@ -46,18 +46,12 @@ Everything else is not known, and the severity of the rule stays:
 
 - A call passes the output of a step or job, a matrix made from one, or another
   field of the event. The output may hold fixed text all the same, but the
-  scanner does not follow it. The same goes for such a value next to an input.
+  scanner does not follow it.
 - A call passes a variable that no `env:` lists, or one of the workflow or job
   behind the first step. Every step, action or program can write it again through
   `GITHUB_ENV`.
-- The script uses another variable that is not known: a pull request title, the
-  output of a step, or one that no `env:` lists and an earlier step can have set.
-  It counts when the script uses it in an unsafe way too, as in
-  `./notify.sh $INPUT $TITLE`. When the script runs the input as code, with
-  `eval`, `bash -c`, `iex` or the like, it counts anywhere in the script. Quoted
-  data, as in `./notify.sh $INPUT "$TITLE"`, changes nothing. JavaScript in
-  `actions/github-script` is not followed, so there every such variable and
-  `context.payload` count.
+- Fixed text has a shell variable or a command in it, such as `'$TITLE'`.
+- The script uses anything else that is not known, see below.
 - A script or workflow here can start the workflow with inputs: `gh workflow run`,
   the REST API, `createWorkflowDispatch` or an action made for it. When the name
   of the workflow is not fixed there, that counts for all of them. Fixed inputs
@@ -75,13 +69,29 @@ Everything else is not known, and the severity of the rule stays:
   repositories use, or a reusable workflow or action that nothing here calls with
   `./`.
 
-Four things are not looked at. Text that a script gets by itself counts for nothing,
-for example the title from `gh pr view`. Another repository can call a reusable workflow that
-is also called here, and it can start a workflow here with a token. The scanner
-only sees this one. A program that is installed or downloaded can start a workflow
-as well, also one in `node_modules` or another folder of a tool. And a script that
-puts the command together from single words, or keeps it in a text or Markdown file,
-is not recognized.
+The whole script of the step has to be known, wherever and however it uses a
+value. `./deploy.sh ${{ inputs.tag }} "$TITLE"` keeps the severity although the
+quotes are right. Known are:
+
+- every `${{ }}` whose value is known by the list above
+- a variable from the `env:` around the step, by the same rules
+- variables that the runner sets, such as `GITHUB_SHA`, `RUNNER_TEMP` and `HOME`, but
+  not `GITHUB_HEAD_REF` or `GITHUB_EVENT_PATH`
+- a variable that the script itself surely set before, from known text only
+- the output of a command such as `date` or `echo "$NAME" | tr a-z A-Z`, which prints
+  only what it was given, and of `git rev-parse HEAD`
+
+The output of any other command is not known, and neither is what this reader does
+not understand. JavaScript, Python and other languages are not followed, so a finding
+there keeps its severity, also in `actions/github-script-injection`.
+
+Four things are not looked at. A program or file that the script starts can get text
+by itself, for example the title from an API. Another repository can call a reusable
+workflow that is also called here, and it can start a workflow here with a token. The
+scanner only sees this one. A program that is installed or downloaded can start a
+workflow as well, also one in `node_modules` or another folder of a tool. And a script
+that puts the command together from single words, or keeps it in a text or Markdown
+file, is not recognized.
 
 With `--fail-on error`, or `fail-on: high` in the GitHub Action, a warning does
 not fail the build. To give every finding of a rule the same severity again, name
@@ -149,7 +159,7 @@ Not covered: `defaults.run.shell`, step outputs, and a whole matrix or
 
 ## actions/github-script-injection
 
-- Severity: critical, or warning for [inputs that only the project sets](#who-can-write-an-input)
+- Severity: critical
 - CWE: CWE-94
 - Files: workflow files and composite action metadata
 

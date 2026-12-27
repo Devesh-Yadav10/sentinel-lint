@@ -30,7 +30,7 @@ async function only(t, tree, ruleId = SCRIPT) {
   return found[0];
 }
 
-test('text that only a person with write access can set is a warning in every injection rule', async (t) => {
+test('text that only a person with write access can set is a warning, except in JavaScript', async (t) => {
   const steps = (value) => [
     echo(value),
     `      - run: echo "A=${value}" >> "$GITHUB_ENV"\n`,
@@ -44,8 +44,9 @@ test('text that only a person with write access can set is a warning in every in
       const found = byRule(byHand, ruleId);
       assert.ok(found.length > 0, ruleId);
       for (const finding of found) {
-        assert.equal(finding.severity, 'warning', ruleId);
-        assert.match(finding.note, /write access/);
+        const isJavaScript = ruleId === 'actions/github-script-injection';
+        assert.equal(finding.severity, isJavaScript ? 'critical' : 'warning', ruleId);
+        assert.match(finding.note, isJavaScript ? /^Not known who writes all of this script: it uses JavaScript, which is not followed\.$/ : /write access/);
       }
     }
   }

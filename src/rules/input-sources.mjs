@@ -12,6 +12,7 @@
 import path from 'node:path';
 import { withLimits } from '../limits.mjs';
 import { ANY_INPUT, EMPTY_SCOPE, EVENT_INPUT, describeExpression, joinSources } from './expressions.mjs';
+import { unknownSource } from './script-sources.mjs';
 import { findWorkflowStarts } from './workflow-starts.mjs';
 import { readWorkflow } from './workflow-steps.mjs';
 
@@ -111,6 +112,10 @@ function indexInputs(files, unscanned) {
   }
 
   function pass(file, target, value, scope, name = value.name.toLowerCase()) {
+    if (value.readsMore) {
+      const note = `Not known who writes this input: ${plainPath(file)}:${value.line} passes text with a shell variable or command in it.`;
+      unclear.push({ target, name, evidence: { note, place: { file, line: value.line, column: value.column }, message: 'text of unknown origin enters an input here' } });
+    }
     for (const { text } of value.expressions) {
       const { outsider, inputs, unknown } = describe(text, scope);
       // An input behind a secret would need a name of its own to be followed.
@@ -233,19 +238,26 @@ export function judgeSource(ctx, source) {
   };
 }
 
+const verdicts = new WeakMap();
+
 /**
- * Judge a finding in a script. Other variables can reach the place that is
- * reported, or make other code of the script. `pick` gets the names of those that
- * are not known to be written by the project alone, the worst first, and gives the
- * one that counts, or undefined when the script only uses them as data.
+ * Judge a finding in the script of a step. It is only lowered when everything in
+ * that script is known, wherever it stands and whatever it is used for.
+ *
+ * @param {object} ctx Rule context.
+ * @param {object} source The text that the finding is about, see judgeSource.
+ * @param {{node: object, script: string, scope: object, reader: string|null}} step
  */
-export function judgeScript(ctx, source, scope, script, { pick = ([first]) => first, isJavaScript = false } = {}) {
+export function judgeScript(ctx, source, step) {
   const judged = judgeSource(ctx, source);
   if (judged.lesser !== true) return judged;
-  const isKnown = (other) => other.outsider === false && !other.unknown && (other.inputs.length === 0 || judgeSource(ctx, other).lesser === true);
-  const others = scope.sourcesIn(script, isJavaScript).filter((other) => !isKnown(other));
-  if (others.length === 0) return judged;
-  if (others[0].name === null) return { note: 'Not known who writes all of this text: the script can read variables that it does not name.' };
-  const name = pick([...others.filter((other) => other.outsider), ...others.filter((other) => !other.outsider)].map((other) => other.name));
-  return name === undefined ? judged : { note: `Not known who writes all of this text: the script uses the variable "${name}" too.` };
+  if (!verdicts.has(step.node)) verdicts.set(step.node, new WeakMap());
+  const known = verdicts.get(step.node);
+  if (!known.has(step.scope)) {
+    const isKnown = (other) => other.outsider === false && other.unknown !== true && (other.inputs.length === 0 || judgeSource(ctx, other).lesser === true);
+    const unknown = unknownSource(step, isKnown);
+    known.set(step.scope, unknown?.expression === undefined ? unknown : `"\${{ ${shorten(unknown.expression)} }}"`);
+  }
+  const unknown = known.get(step.scope);
+  return unknown === null ? judged : { note: `Not known who writes all of this script: it uses ${unknown}.` };
 }

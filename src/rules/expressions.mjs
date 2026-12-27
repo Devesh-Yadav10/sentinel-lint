@@ -62,6 +62,13 @@ function joinInputs(lists) {
   return [...names];
 }
 
+const READS_MORE_RE = /`|\$(?:[\w(@*!?'"]|\{(?!\{)|\$\{\{)|%[A-Za-z_]\w*(?::[^%\n]*)?%|!\w+!/;
+
+/** True when a shell can find a variable or a command in this text, so that more than the text comes out. */
+export function readsMore(text) {
+  return READS_MORE_RE.test(text);
+}
+
 /**
  * Where the text of several values comes from. `outsider` is false when no
  * outside contributor is known to write any of it, `inputs` has the names of the
@@ -126,35 +133,6 @@ function inputName(path) {
   return typeof path[1] !== 'string' || path[1] === UNKNOWN || path[1] === INDEX ? ANY_INPUT : path[1];
 }
 
-// Ways to read a variable without its name, in Bash and in PowerShell.
-const READS_ANY_ENV = /\$\{!|\bprocess\.env(?!\.\w|\[\s*['"]\w+['"]\s*\])|\bprintenv\b|(?:^|[\s;|&(`])env\b(?!:)|\bdeclare\s+-\w*[nx]|\benv:(?!\w)|\benv:\w*\*|GetEnvironmentVariables\b|GetEnvironmentVariable\((?!\s*['"]\w+['"])/i;
-
-/** Variables of the runner with text from outside: the name of a branch, and the file with the event. */
-export const RUNNER_TEXT = Object.freeze(['GITHUB_HEAD_REF', 'GITHUB_EVENT_PATH']);
-
-// Variables that the runner, the system or the shell itself fills. The runner
-// refuses to replace the first ones through GITHUB_ENV.
-const SYSTEM_ENV_RE = /^(?:(?:GITHUB|RUNNER|ACTIONS|BASH|LC|HOMEBREW|ANDROID|JAVA_HOME|GOROOT)(?:_\w*)?|CI|HOME|PATH|PWD|OLDPWD|USER|USERNAME|USERPROFILE|LOGNAME|SHELL|SHLVL|HOSTNAME|HOSTTYPE|OSTYPE|MACHTYPE|TMPDIR|TEMP|TMP|LANG|TERM|IFS|RANDOM|SECONDS|LINENO|EPOCHSECONDS|EPOCHREALTIME|UID|EUID|PPID|BASHPID|FUNCNAME|PIPESTATUS|OPTARG|OPTIND|COLUMNS|LINES|COMSPEC|SYSTEMROOT|SYSTEMDRIVE|WINDIR|PROGRAMFILES|APPDATA|LOCALAPPDATA|ERRORLEVEL|CD|DATE|TIME)$/i;
-const isOfSystem = (name) => SYSTEM_ENV_RE.test(name) && !RUNNER_TEXT.includes(name.toUpperCase());
-
-/** Names that a script reads as a variable. In PowerShell only `env:NAME` is one of the environment. */
-function readNames(text) {
-  const names = [...text.matchAll(/\$\{?env:(\w+)/gi)].map((match) => match[1]);
-  if (names.length === 0) for (const [, name] of text.matchAll(/\$\{?#?([A-Za-z_]\w*)/g)) names.push(name);
-  // In a script with a dollar sign, one letter is a part of a date, as in "date +%Y%m%d".
-  const least = /\$[\w({]/.test(text) ? 2 : 1;
-  for (const [, late, name = late] of text.matchAll(/!(\w+)(?::[^!\n]*)?!|%(\w+)(?::[^%\n]*)?%/g)) if (name.length >= least) names.push(name);
-  return names.filter((name) => /^[A-Za-z_]/.test(name));
-}
-
-/** Names that a script gives a value itself. */
-function setNames(script) {
-  const names = new Set();
-  for (const [, name] of script.matchAll(/(?<!\w)([A-Za-z_]\w*)(?:\[[^\]\n]{0,100}\])?\+?=(?![=~])/g)) names.add(name);
-  for (const [line] of script.matchAll(/\b(?:read|for|select|mapfile|readarray|printf\s+-v|getopts)\b[^\n;]*/g)) for (const [name] of line.matchAll(/(?<![\w$]|\$\{)[A-Za-z_]\w*/g)) names.add(name);
-  return names;
-}
-
 /** Env values visible at one level of a workflow, with the levels around it. */
 class EnvScope {
   constructor(parent = null, matrix = parent?.matrix) {
@@ -207,45 +185,6 @@ class EnvScope {
     this.outsider ||= value.outsider;
     this.unknown ||= value.unknown === true;
     this.inputs = joinInputs([this.inputs, value.inputs]);
-  }
-
-  /** Every variable that a script names, or all of them when it can read any. */
-  sourcesIn(script, isJavaScript = false) {
-    // One long script can be asked for again for every command in it.
-    this.reads ??= new Map();
-    if (!this.reads.has(script)) this.reads.set(script, this.readSources(script, isJavaScript));
-    return this.reads.get(script);
-  }
-
-  /** True when a command reads something that is no `env:` value, such as a copy that the script made. */
-  readsOther(command) {
-    return [...command.matchAll(/\$\{?(?:env:)?([A-Za-z_]\w*)/gi)].some(([, name]) => this.get(name.toLowerCase()) === undefined && !isOfSystem(name));
-  }
-
-  readSources(script, isJavaScript) {
-    // The name in NAME=value is written there, not read.
-    const text = script.replace(/\$\{\{.*?\}\}/gs, ' ').replace(/(^|[\s"'`;&|(])[A-Za-z_]\w*=(?![=~])/g, '$1 ');
-    // The word "env" in a comment is no program.
-    if (READS_ANY_ENV.test(text.replace(/^[ \t]*(?:#|\/\/).*$/gm, ''))) return [{ name: null, outsider: this.outsider, inputs: this.inputs, unknown: true }];
-    // PowerShell and cmd do not tell capital letters apart.
-    const ignoresCase = /\benv:|%\w+%|!\w+!|GetEnvironmentVariable/i.test(text);
-    const found = [];
-    for (const name of new Set(text.match(/[A-Za-z_]\w*/g) ?? [])) {
-      const value = this.get(name.toLowerCase());
-      if (value === undefined || !(ignoresCase || value.spellings.includes(name))) continue;
-      found.push({ name, ...joinSources([value, { ...NOTHING, unknown: this.isReplaceable(name.toLowerCase()) }]) });
-    }
-    // A variable that no env has can come from an earlier step, through GITHUB_ENV.
-    if (this.isReplaceable('')) {
-      const own = setNames(isJavaScript ? '' : script);
-      // In JavaScript, ${NAME} is a variable of the script.
-      const names = isJavaScript ? [...text.matchAll(/\bprocess\.env(?:\.|\[\s*['"])(\w+)/g)].map((match) => match[1]) : readNames(text);
-      for (const name of new Set(names)) if (this.get(name.toLowerCase()) === undefined && !own.has(name) && !isOfSystem(name) && !RUNNER_TEXT.includes(name.toUpperCase())) found.push({ name, ...NOTHING, unknown: true });
-    }
-    // The event in a script of actions/github-script.
-    if (/\bcontext\b[^;]{0,40}\bpayload\b|\bpayload\b[^;]{0,40}\bcontext\b/.test(text)) found.push({ name: 'context.payload', outsider: true, inputs: NO_INPUTS, unknown: true });
-    for (const name of RUNNER_TEXT) if ((ignoresCase ? text.toUpperCase() : text).includes(name)) found.push({ name, outsider: true, inputs: NO_INPUTS, unknown: true });
-    return found;
   }
 }
 
@@ -549,6 +488,7 @@ function evaluate(text, scope) {
   const value = asText(parseOr());
   if (index < tokens.length) throw new ExpressionError('unexpected text after the expression');
   const sources = value.tainted ? [value, ...picks] : picks;
+  unknownPick ||= tokens.some((token) => token.type === 'string' && readsMore(token.value));
   return { mentions, tainted: value.tainted, multiline: value.multiline, picks: picks.length > 0, sources, unknown: value.unknown || unknownPick };
 }
 
@@ -592,7 +532,7 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
       const name = inputName(path);
       result.sources.push(name === null ? { outsider: true } : { outsider: false, inputs: [name] });
     }
-    result.unknown = result.mentions.some((path) => !isUntrustedPath(path) && !isFixedPath(path));
+    result.unknown = result.mentions.some((path) => !isUntrustedPath(path) && !isFixedPath(path)) || readsMore(text);
   }
   const prints = result.tainted || (result.loose === true && untrusted.length > 0);
   const paths = [];
@@ -669,7 +609,7 @@ export function nestScope(parent, entries) {
       // An env value that is only true or false carries no text to later steps.
       untrusted: described.some((item) => item.prints),
       multiline: described.some((item) => item.multiline),
-      ...joinSources(described),
+      ...joinSources(readsMore(entry.value) ? [...described, { ...NOTHING, unknown: true }] : described),
       paths: described.flatMap((item) => item.paths).slice(0, MAX_PATH_SEGMENTS),
     });
   }

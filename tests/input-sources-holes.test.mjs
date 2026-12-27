@@ -230,12 +230,12 @@ test('one script with several sources is judged by the worst', async (t) => {
   for (const script of ['X="$A $B"; eval "$X"', 'cmd="$A"; cmd="$cmd $B"; eval "$cmd"', 'X="$A${!N}"; eval "$X"', 'X="$A $(printenv B)"; eval "$X"']) {
     const found = byRule(await scanTree(t, { [`${FLOW}a.yml`]: step(script) }), DATAFLOW);
     assert.ok(found.length > 0 && found.every((finding) => finding.severity === 'error'), script);
-    assert.match(found[0].note, /^Not known who writes all of this text/, script);
+    assert.match(found[0].note, /^Not known who writes all of this script: it uses /, script);
   }
   assert.deepEqual(await severities(t, { [`${FLOW}a.yml`]: step('X="$A $B"; eval "$X"', '${{ steps.a.outputs.b }}') }, DATAFLOW), ['error']);
   assert.deepEqual(await severities(t, { [`${FLOW}a.yml`]: step('X="$A $B"; eval "$X"', 'fixed') }, DATAFLOW), ['warning']);
   assert.deepEqual(await severities(t, { [`${FLOW}a.yml`]: step('echo $A') }, DATAFLOW), ['warning']);
-  assert.deepEqual(await severities(t, { [`${FLOW}a.yml`]: step('echo $A; echo "$B"') }, DATAFLOW), ['warning']);
+  assert.deepEqual(await severities(t, { [`${FLOW}a.yml`]: step('echo $A; echo "$B"') }, DATAFLOW), ['error']);
   // A variable of the job, and a value next to an expression in a line for GITHUB_ENV.
   const ofJob = step('X="$A $J"; eval "$X"').replace('    steps:', `    env:\n      J: ${BODY}\n    steps:`);
   assert.deepEqual(await severities(t, { [`${FLOW}a.yml`]: ofJob }, DATAFLOW), ['error']);
@@ -318,9 +318,10 @@ test('a copy of a variable, the branch and the event count where text is written
   const env = async (script, more = outside) => (await severities(t, { [`${FLOW}a.yml`]: step(more, script) }, ENV_FILE)).join();
   assert.equal(await env('X="$T"\necho "K=${{ inputs.text }}$X" >> "$GITHUB_ENV"'), 'critical');
   assert.equal(await env('read -r X <<< "$T"\necho "K=${{ inputs.text }}$X" >> "$GITHUB_ENV"'), 'critical');
-  assert.equal(await env('echo "$T"\necho "K=${{ inputs.text }}" >> "$GITHUB_ENV"'), 'warning');
-  // The name in front of the sign is written, not read.
-  assert.equal(await env('echo "T=${{ inputs.text }}" >> "$GITHUB_ENV"'), 'warning');
+  assert.equal(await env('echo "$T"\necho "K=${{ inputs.text }}" >> "$GITHUB_ENV"'), 'critical');
+  assert.equal(await env('echo "K=${{ inputs.text }}" >> "$GITHUB_ENV"'), 'warning');
+  // The name in front of the sign is written, not read. It is also the name of outside text, so it stays.
+  assert.equal(await env('echo "T=${{ inputs.text }}" >> "$GITHUB_ENV"'), 'critical');
   const run = async (script) => [...new Set(await severities(t, { [`${FLOW}a.yml`]: step(input, script) }, DATAFLOW))].join();
   assert.equal(await run('eval "$A $GITHUB_HEAD_REF"'), 'error');
   assert.equal(await run('B=$(jq -r .comment.body "$GITHUB_EVENT_PATH"); eval "$A $B"'), 'error');
@@ -344,77 +345,8 @@ test('PowerShell steps are judged in the same way', async (t) => {
   for (const script of ['$x = "$env:A $env:b"; iex $x', '$x = $env:A + $env:B; & $x', 'iex "$env:A $env:github_head_ref"']) {
     for (const line of await result(both, script, outside)) assert.match(line, /^error /, script);
   }
-  assert.match((await result(both, '& $env:A; Write-Host $env:B', outside)).join(), byHand);
-});
-
-/** One step with an input in A. The outsider's text or a step output is in B, at the place that `where` says. */
-const OUTSIDE_TEXT = '${{ github.event.pull_request.title }}';
-const STEP_OUTPUT = '${{ steps.meta.outputs.title }}';
-function mixed({ script, shell = 'bash', where = 'step', value = OUTSIDE_TEXT, more = '', key = 'run', uses = '' }) {
-  const line = `B: ${value}`;
-  const code = script.replace(/\n/g, key === 'run' ? '\n          ' : '\n            ');
-  return `on:\n${BY_HAND}\n  pull_request_target:\npermissions: {}\n${where === 'workflow' ? `env:\n  ${line}\n` : ''}jobs:\n  a:\n    runs-on: ubuntu-latest\n${where === 'job' ? `    env:\n      ${line}\n` : ''}    steps:\n      - id: meta\n        run: ./meta.sh\n      - env:\n          A: \${{ inputs.text }}\n${more}${where === 'step' ? `          ${line}\n` : ''}${uses}${key === 'run' ? `        shell: ${shell}\n        run: |\n          ${code}\n` : `        with:\n          script: |\n          ${`  ${code}`}\n`}`;
-}
-const about = async (t, options, ruleId = DATAFLOW) => byRule(await scanTree(t, { [`${FLOW}a.yml`]: mixed(options) }), ruleId);
-
-test('an input next to text of an outsider in one use keeps the severity', async (t) => {
-  const uses = {
-    bash: [
-      'eval "./notify.sh $A \'$B\'"', 'eval "./notify.sh \'$B\' $A"', 'eval "$A $B"', 'eval "$B $A"', 'eval "$A" "$B"', 'eval $B $A', 'bash -c "$A $B"', 'bash -c "x $B; $A"',
-      'python3 -c "f(\'$A\', \'$B\')"', 'bash <<EOF\n./notify.sh $A $B\nEOF', 'echo "$A $B" | sh', 'eval "$A $C $B"', 'eval "$C $B $A"', 'eval "$B $C $A"',
-      'X="$B"\neval "$A $X"', 'printf -v X %s "$B"\neval "$A $X"', './notify.sh $A $B', './notify.sh $B $A', './notify.sh $A $C $B', '$A $B', 'echo "$A $B" > x.sh\nbash x.sh',
-    ],
-    pwsh: [
-      'iex "$env:A $env:B"', 'iex "$env:B $env:A"', 'iex "$env:A $env:C $env:B"', 'iex ("{0} {1}" -f $env:A, $env:B)', 'function f($x) { iex $x }\nf "$env:B $env:A"',
-      'Start-Job { param($x, $y) iex "$x $y" } -ArgumentList $env:A, $env:B', 'pwsh -Command "$env:A $env:B"', '$x = $env:B; iex "$env:A $x"',
-    ],
-    cmd: [
-      'echo "%A% %B%"', 'echo "%B% %A%"', 'echo %A% %C% %B%', 'cmd /c "x %A% %B%"', 'cmd /c "x %B% %A%"', 'set "X=%B%"\necho %A% %X%',
-      'setlocal EnableDelayedExpansion\ncmd /c x !A! !B!', 'setlocal EnableDelayedExpansion\ncmd /c x !B! !C! !A!',
-    ],
-  };
-  const missed = [];
-  for (const [shell, scripts] of Object.entries(uses)) {
-    for (const script of scripts) {
-      for (const [where, value] of [['step', OUTSIDE_TEXT], ['job', OUTSIDE_TEXT], ['workflow', OUTSIDE_TEXT], ['step', STEP_OUTPUT], ['none', '']]) {
-        const found = await about(t, { script, shell, where, value, more: '          C: ${{ inputs.text }}\n' });
-        if (found.length === 0 || found.some((finding) => finding.severity !== 'error')) missed.push(`${where} ${value} ${script}`);
-        else assert.ok(found.some((finding) => /^Not known who writes all of this text: the script uses the variable "B" too\.$/.test(finding.note)), script);
-      }
-      // With a fixed value, only the project writes it.
-      for (const finding of await about(t, { script, shell, value: 'fixed', more: '          C: ${{ inputs.text }}\n' })) assert.equal(finding.severity, 'warning', script);
-    }
-  }
-  assert.deepEqual(missed, []);
-});
-
-test('text of an outsider that stays data does not change the severity of an input', async (t) => {
-  for (const script of ['./notify.sh $A "$B"', './notify.sh "$B" $A', 'echo $A; echo "$B"', 'if [ -n "$B" ]; then ./x $A; fi']) {
-    for (const where of ['step', 'job', 'none']) assert.deepEqual((await about(t, { script, where })).map(({ severity }) => severity), ['warning'], script);
-  }
-  // Variables of the runner and of the script itself.
-  assert.deepEqual((await about(t, { script: 'for f in *; do ./x $A $f $HOME $GITHUB_SHA; done', value: 'x' })).map(({ severity }) => severity), ['warning']);
-});
-
-test('an expression next to text of an outsider keeps the severity', async (t) => {
-  const input = '${{ inputs.text }}';
-  const result = async (options, ruleId) => (await about(t, options, ruleId)).map(({ severity }) => severity).join();
-  for (const where of ['step', 'job', 'none']) {
-    for (const script of [`eval "./x ${input} $B"`, `eval "./x $B ${input}"`, `bash -c "./x ${input} $C $B"`, `./x ${input} $B`]) assert.equal(await result({ script, where }, SCRIPT), 'critical', `${where} ${script}`);
-    for (const script of [`./x ${input} "$B"`, `echo ${input}`]) assert.equal(await result({ script, where }, SCRIPT), 'warning', `${where} ${script}`);
-    for (const script of [`echo "K=${input} $B" >> "$GITHUB_ENV"`, `echo "K=$B ${input}" >> "$GITHUB_ENV"`, `printf -v X %s "$B"\necho "K=${input}$X" >> "$GITHUB_ENV"`]) assert.equal(await result({ script, where }, ENV_FILE), 'critical', `${where} ${script}`);
-  }
-  assert.equal(await result({ script: `$x = $env:B\n"K=${input}$x" >> $env:GITHUB_ENV`, shell: 'pwsh' }, ENV_FILE), 'critical');
-  for (const more of ['', '-$(date +%Y%m%d)', '-$GITHUB_SHA']) assert.equal(await result({ script: `echo "K=${input}${more}" >> "$GITHUB_ENV"` }, ENV_FILE), 'warning', more);
-  // JavaScript is not followed, so whatever it reads can be in it.
-  const js = (script) => result({ script, key: 'script', uses: '        uses: actions/github-script@v7\n' }, 'actions/github-script-injection');
-  for (const script of [`await exec.exec(\`./x ${input} \${process.env.B}\`)`, `await exec.exec(\`./x \${process.env["B"]} ${input}\`)`, `f(process.env, "${input}")`, `await exec.exec(\`./x ${input} \${context.payload.pull_request.title}\`)`]) assert.equal(await js(script), 'critical', script);
-  assert.equal(await js(`await exec.exec("./x", ["${input}", process.env.A])`), 'warning');
-  // A variable of an earlier step counts, one of the script itself does not.
-  assert.equal(await js(`await exec.exec(\`./x ${input} \${process.env.FROM_BEFORE}\`)`), 'critical');
-  assert.equal(await js(`const max = "${input}";\n// The env of the job\ncore.info(\`\${max}\`)`), 'warning');
-  assert.equal(await result({ script: `# In the docker env this was on PATH\n./x ${input}` }, SCRIPT), 'warning');
-  assert.equal(await result({ script: `./x ${input} $(env)` }, SCRIPT), 'critical');
+  assert.match((await result(both, '& $env:A; Write-Host $env:B', outside)).join(), /^error /);
+  assert.match((await result(both, '& $env:A', outside)).join(), byHand);
 });
 
 test('cmd steps are judged in the same way', async (t) => {
