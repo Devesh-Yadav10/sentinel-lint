@@ -777,6 +777,12 @@ function fileKey(word) {
   }).join('');
 }
 
+/** A name from `fileKey` for a message, or null when it has more than plain characters. */
+function shownFile(name) {
+  const text = name.replace(/\u0000([A-Za-z_]\w*)\u0000/g, (_, variable) => `$${variable}`);
+  return /^[\w$~@%+:,./-]{1,100}$/.test(text) ? text : null;
+}
+
 // Linux opens no longer path. It also keeps the work for one path small.
 const MAX_PATH_LENGTH = 4096;
 
@@ -5545,7 +5551,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const file = runFile(words, resolved, writes);
     if (file !== null) analyzeWrittenScript(words, resolved.effectiveIndex, { name: file, index: resolved.effectiveIndex, direct: true }, preCommandState, events, context);
     const fileUse = file === null ? null : state.files.run(file);
-    if (useRank(fileUse) === 3) addEvent(events, fileUse.part, fileUse.provenance, 'shell-input', 'the shell');
+    if (useRank(fileUse) === 3) {
+      addEvent(events, fileUse.part, fileUse.provenance, 'shell-input', 'the shell');
+      events.at(-1).scriptFile = shownFile(file);
+    }
 
     if (!defines && !command.ownShell && context.writtenScripts !== null) for (const { commandName } of candidates) {
       if (!functions.has(commandName) && !context.writtenScripts.functionExports.has(commandName)) continue;

@@ -1163,6 +1163,13 @@ test('actions/expression-dataflow accepts a here-document that is only counted',
 test('actions/expression-dataflow says how the text reaches the shell', async (t) => {
   for (const [script, message] of [
     ['echo "$T" | bash', /"T" is in the output of a command that bash runs as code/],
+    ['echo "$T" > fixture.sh\n./fixture.sh', /"T" is written to "\.\/fixture\.sh", which the shell runs as code/],
+    ['value="$T"\necho "$value" > fixture.sh\n./fixture.sh', /"T" is written to "\.\/fixture\.sh", which the shell runs as code/],
+    ['echo "$T" > fixture.sh\nsudo "$PWD/fixture.sh"', /"T" is written to "\$PWD\/fixture\.sh", which the shell runs as code/],
+    // A name with other characters is left out.
+    ['echo "$T" > "./[a](b).sh"\n"./[a](b).sh"', /"T" is written to a script file, which the shell runs as code/],
+    // A baseline knows a finding by its message, so the one from before stays.
+    ['echo "$T" > fixture.sh\nbash fixture.sh', /"T" is in the output of a command that bash runs as code/],
     ['source <(echo "$T")', /"T" is in the output of a command that source runs as code/],
     ['trap "$T" EXIT', /"T" is part of the command that trap runs later/],
     ['(( T ))', /"T" is expanded in a shell test construct or in arithmetic/],
