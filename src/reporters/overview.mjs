@@ -261,9 +261,10 @@ function drawLines(places, rules, { size: [maxPlaces, maxRules, maxActions, with
       const isLong = 2 + cell.length + 2 + place.length + 2 + rule.length > width;
       out.push(`  ${style.severity(severity, cell)}  ${place}${isLong ? '' : `  ${style.dim(rule)}`}`);
       if (isLong) out.push(`  ${' '.repeat(cell.length)}  ${style.dim(rule)}`);
-      // What to do is the same for every finding of a rule, so it is said once.
-      if (withSteps && finding.fix !== null && explained !== finding.ruleId) out.push(`  ${' '.repeat(cell.length)}  ${firstStep(finding.fix)}`);
-      explained = finding.ruleId;
+      // What to do is mostly the same for every finding of a rule, so it is said once.
+      const step = JSON.stringify([finding.ruleId, finding.fix]);
+      if (withSteps && finding.fix !== null && explained !== step) out.push(`  ${' '.repeat(cell.length)}  ${firstStep(finding.fix)}`);
+      explained = step;
     }
     const rest = places.reduce((sum, place) => sum + place.count, 0) - shown.reduce((sum, place) => sum + place.count, 0);
     if (rest > 0) out.push(style.dim(`  ${rest} more critical or error ${plural(rest, 'finding')}`));

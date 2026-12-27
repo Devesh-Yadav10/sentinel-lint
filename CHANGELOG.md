@@ -13,9 +13,9 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `supply-chain/git-url-dependency` no longer reports a git dependency with a full commit, as in `github:owner/repo#<40 characters>`, or a `file:` path to a folder inside the scanned folder.
-- `repo/hardcoded-token` no longer reports a private key block without a key, as in `-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----`. A block with 40 or more characters is still reported, and so is one that text from elsewhere can fill, as in `\n%s\n`.
-- `repo/dangerous-html-sink` no longer reports code that only reads `props.dangerouslySetInnerHTML`, as in `if (props.dangerouslySetInnerHTML != null)`.
+- `supply-chain/git-url-dependency` no longer reports a git dependency with a full commit, as in `github:owner/repo#<40 characters>`, or a `file:` path to a folder inside the scanned folder whose `package.json` the scan has read.
+- `repo/hardcoded-token` no longer reports a private key block with only `...` or a short beginning and `...` between its BEGIN and END markers, when nothing in the same file can be the key or fill the block. Every other block is still reported, also an empty one.
+- `repo/dangerous-html-sink` no longer reports a comparison of `props.dangerouslySetInnerHTML`, as in `if (props.dangerouslySetInnerHTML != null)`. Every other use is still reported.
 - A baseline shows the entries of findings that are gone as stale. No finding has a new message.
 
 ## [0.16.0] - 2026-12-27

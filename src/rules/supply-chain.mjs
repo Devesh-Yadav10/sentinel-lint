@@ -138,26 +138,34 @@ function classifyUnpinnedSource(spec) {
   return null;
 }
 
+// The addresses that npm surely gives to git. Behind any other https address is an
+// archive, whose "#..." is no commit. The name of an owner has no dot, so "../lib"
+// is none.
+const GIT_ADDRESSES = [
+  /^(?:git\+https|git\+ssh|ssh):\/\/[\w@.:-]+\/[^\s\\]+$/i,
+  /^git@[\w.-]+:[^\s\\]+$/i,
+  /^https:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/[\w-]+\/[\w.-]+$/i,
+  /^(?:(?:github|gitlab|bitbucket):)?[\w-]+\/[\w.-]+$/i,
+];
+
 /** True when a full commit names the code, so that a branch or tag that moves cannot change it. */
 function isPinnedToCommit(spec) {
   const [source, commit, ...rest] = spec.split('#');
-  if (rest.length > 0 || !/^(?:commit=)?[0-9a-f]{40}$/i.test(commit ?? '')) return false;
-  // Behind any other https address is an archive, and its "#..." is no commit.
-  return /^(?:git\+https:\/\/|git\+ssh:\/\/|ssh:\/\/|git@)\S+$/i.test(source)
-    || /^https:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/[\w.-]+\/[\w.-]+$/i.test(source)
-    || /^(?:(?:github|gitlab|bitbucket):)?[\w.-]+\/[\w.-]+$/i.test(source);
+  // npm reads capital letters and "commit=..." as the name of a branch or tag.
+  if (rest.length > 0 || !/^[0-9a-f]{40}$/.test(commit ?? '')) return false;
+  return GIT_ADDRESSES.some((address) => address.test(source));
 }
 
 /**
- * True for a folder inside the scanned repository, whose code is reviewed like
- * the rest. An archive is not readable, and other forms of the path are not
- * resolved here.
+ * True for a package folder inside the scanned repository, whose code is reviewed
+ * like the rest. This scan has read its package.json, so it is no archive, no
+ * folder that is skipped or excluded, and no link to another folder. Other forms
+ * of the path are not resolved here.
  */
-function isOwnFolder(spec, manifestPath) {
+function isOwnFolder(spec, ctx) {
   const folder = spec.replace(/^file:/i, '');
-  if (!/^(?!\/)[\w@.+ /-]+$/.test(folder) || /\.(?:tgz|tar|tar\.\w+)$/i.test(folder)) return false;
-  const target = path.posix.join(path.posix.dirname(manifestPath), folder);
-  return target !== '..' && !target.startsWith('../');
+  if (!/^(?!\/)[\w@.+ /-]+$/.test(folder)) return false;
+  return ctx.read(path.posix.join(path.posix.dirname(ctx.path), folder, 'package.json')) !== null;
 }
 
 export const gitUrlDependencyRule = defineRule({
@@ -186,8 +194,8 @@ export const gitUrlDependencyRule = defineRule({
       for (const entry of getEntries(sectionEntry.value)) {
         const spec = stringValue(entry.value);
         const sourceKind = classifyUnpinnedSource(spec);
-        if (sourceKind === null || isPinnedToCommit(spec.trim())) continue;
-        if (sourceKind === 'local file path' && isOwnFolder(spec.trim(), ctx.path)) continue;
+        if (sourceKind === null) continue;
+        if (sourceKind === 'local file path' ? isOwnFolder(spec.trim(), ctx) : isPinnedToCommit(spec.trim())) continue;
         if (findings.length >= MAX_FINDINGS_PER_FILE) {
           reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
           return findings;

@@ -195,12 +195,12 @@ export async function planPins(result, lookup, { branches = false, maxFileSize =
   const files = [];
   const skipped = [];
   for (const { source, items } of sources) {
-    skipped.push(...items.filter(({ code }) => code !== undefined).map(({ place, code, reason }) => ({ ...place, code, reason })));
+    for (const { place, code, reason } of items) if (code !== undefined) skipped.push({ ...place, code, reason });
     const found = items.filter((item) => item.found !== undefined);
     if (found.length === 0) continue;
     const { file, left = [] } = planFile(source, found, maxFileSize);
     if (file !== undefined) files.push(file);
-    skipped.push(...left);
+    for (const place of left) skipped.push(place);
   }
   return { files, fixed: files.flatMap((file) => file.fixed).sort(byPosition), skipped: skipped.sort(byPosition) };
 }

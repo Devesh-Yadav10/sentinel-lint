@@ -404,9 +404,30 @@ function isPlainHtmlAssignment(text, start) {
   }
 }
 
-// Behind "props.dangerouslySetInnerHTML": a value for it or for a part of it.
-// Everything else only reads the property. The end of the text is not known.
-const WRITE_BEHIND_RE = /^(?:\s*(?:\?\.|\.)\s*[\w$]+|\s*\[[^\]]{0,100}\])*\s*(?:(?:\+|\?\?|\|\||&&)?=(?![=>])|$)/;
+// The places where "props.dangerouslySetInnerHTML" or its "__html" is surely only
+// looked at: "x == ...", "... == x", also with typeof, and "if (x)".
+const HTML_PART = String.raw`^(?:\s*\??\.\s*__html\b)?\s*`;
+const COMPARED_BEHIND_RE = new RegExp(HTML_PART + String.raw`[!=]==?(?!=)`);
+const VALUE_ENDS_RE = new RegExp(HTML_PART + String.raw`(?:[);,:}\]]|&&(?!=)|\|\|(?!=)|\?(?![.?]))`);
+const CONDITION_ENDS_RE = new RegExp(HTML_PART + String.raw`\)`);
+const COMPARED_BEFORE_RE = /[!=]==?\s*(?:typeof\s+)?$/;
+const CONDITION_STARTS_RE = /\bif\s*\(\s*!*$/;
+const LOOK_AROUND = 100;
+
+/**
+ * True when the property between `start` and `end` is only compared or is the
+ * whole condition of an "if". Every other use can write the HTML or hand it on.
+ */
+function onlyLooksAtHtml(code, start, end) {
+  // Not the name alone and not "...dangerouslySetInnerHTML".
+  if (code[start - 1] !== '.' || code[start - 2] === '.') return false;
+  const behind = code.slice(end, end + LOOK_AROUND);
+  if (COMPARED_BEHIND_RE.test(behind)) return true;
+  let at = start - 1;
+  while (at > 0 && start - at < LOOK_AROUND && /[\w$.?]/.test(code[at - 1])) at -= 1;
+  const before = code.slice(Math.max(0, at - LOOK_AROUND), at);
+  return (COMPARED_BEFORE_RE.test(before) && VALUE_ENDS_RE.test(behind)) || (CONDITION_STARTS_RE.test(before) && CONDITION_ENDS_RE.test(behind));
+}
 
 const dangerousHtmlSink = defineRule({
   id: 'repo/dangerous-html-sink',
@@ -440,7 +461,6 @@ const dangerousHtmlSink = defineRule({
     const findings = [];
     const seen = new Set();
     let assignmentSource;
-    const isRead = (sink, start, end) => sink === sinks[0] && /[^.]\.$/.test(masked.slice(Math.max(0, start - 2), start)) && !WRITE_BEHIND_RE.test(masked.slice(end, end + 200));
     for (const sink of sinks) {
       sink.regex.lastIndex = 0;
       let match = sink.regex.exec(masked);
@@ -452,7 +472,7 @@ const dangerousHtmlSink = defineRule({
             continue;
           }
         }
-        if (!seen.has(match.index) && !isRead(sink, match.index, sink.regex.lastIndex)) {
+        if (!seen.has(match.index) && !(sink === sinks[0] && onlyLooksAtHtml(masked, match.index, sink.regex.lastIndex))) {
           seen.add(match.index);
           const { line, column } = positionAt(masked, match.index);
           findings.push({

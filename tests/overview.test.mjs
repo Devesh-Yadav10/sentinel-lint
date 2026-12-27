@@ -316,6 +316,42 @@ test('a long report has one entry for the same finding, with every place', () =>
   ]);
 });
 
+test('a long report names each fix of a rule once', () => {
+  const step = (severity, line, fix) => at(severity, severity === 'critical' ? INJECTION : UNPINNED, 'a.yml', line, { fix });
+  const findings = ['critical', 'warning'].flatMap((severity) => many(60, (index) => step(severity, index + 1, `Fix ${severity} ${index % 3}.`)));
+  const text = formatTerminal(makeResult({ findings }));
+  for (const severity of ['critical', 'warning']) {
+    for (const index of [0, 1, 2]) assert.equal(split(text).rest.join('\n').split(`fix: Fix ${severity} ${index}.`).length, 2);
+  }
+  const { overview } = split(formatTerminal(makeResult({ findings: [...many(60, (index) => step('warning', index + 1, 'x')), at('critical', INJECTION, 'a.yml', 1, { fix: 'A.' }), at('critical', INJECTION, 'b.yml', 1, { fix: 'B.' })] })));
+  for (const fix of ['A.', 'B.']) assert.ok(overview.includes(`            ${fix}`), fix);
+});
+
+test('names stay apart when one is a part of another', () => {
+  const flow = (copy, source, line, severity) => at(severity, 'actions/expression-dataflow', 'a.yml', line, { message: `Shell variable "$${copy}" gets "${source}" from outside.` });
+  for (const severity of ['critical', 'warning']) {
+    const body = bodyOf([
+      ...many(20, (index) => at('error', 'container/host-network', 'b.yml', index + 1)),
+      flow('B', 'BODY', 11, severity),
+      flow('TITLE_COPY', 'TITLE', 16, severity),
+      flow('LABEL_2', 'LABEL', 21, severity),
+      flow('NAME', 'NAME', 26, severity),
+      ...many(30, (index) => flow('B', 'BODY', index + 30, severity)),
+    ]).join('\n');
+    for (const place of ['16:3 "$TITLE_COPY" "TITLE"', '21:3 "$LABEL_2" "LABEL"', '26:3 "$NAME"']) assert.ok(body.includes(`${place},`), place);
+  }
+  const refs = bodyOf([uses('a/b@v1', 1), ...many(60, (index) => at('warning', 'circleci/mutable-orb', 'a.yml', index + 2, { message: `Orb "a/x@v${index}" uses "v${index}", not "v".` }))]).join('\n');
+  assert.ok(refs.includes('    "a/x@v7", 1 place\n'));
+});
+
+test('a report with 200,000 findings that all have names of their own is printed', () => {
+  const each = (severity, ruleId) => many(100_000, (index) => at(severity, ruleId, `f${index % 700}.yml`, index + 1, { message: `Text "n${index}" here.` }));
+  const text = formatTerminal(makeResult({ findings: [...each('error', 'container/host-network'), ...each('warning', 'circleci/mutable-orb')] }));
+  assert.ok(text.includes('"n99999"'));
+  const one = formatTerminal(makeResult({ findings: many(200_000, (index) => at('warning', 'actions/missing-permissions', 'a.yml', index + 1, { message: `Job "n${index}" here.` })) }));
+  assert.ok(one.includes('200000:3 "n199999"'));
+});
+
 test('files with a critical finding stand before the others in a long report', () => {
   const files = (findings, options) => bodyOf(findings, options).filter((line) => /^\w+\.yml$/.test(line));
   const errors = many(30, (index) => at('error', 'container/host-network', `${String.fromCharCode(97 + index % 3)}.yml`, index + 1)).sort((left, right) => (left.file < right.file ? -1 : 1));

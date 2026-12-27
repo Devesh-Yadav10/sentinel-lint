@@ -1632,10 +1632,17 @@ its key. All of this has to be true:
 - the file has no `-----END` marker and no run of 40 or more such characters,
   before or after the header
 
-A block with its `-----END` marker is skipped when less than 40 characters stand
-between the two, as in `\n...\n`, because the shortest private key has 64. Where
-text from elsewhere can stand there, as in `\n%s\n`, `\n${key}\n` or two
-constants for the markers, it is reported.
+A block with its `-----END` marker is skipped when it is cut off with `...`, as
+in `\n...\n` or `\nMIIE...\n`. All of this has to be true:
+
+- only key characters, blanks, line breaks and `...` stand between the markers.
+  Without the blanks and line breaks they are less than 40 characters, because the
+  shortest private key has 64
+- the file has no run of 40 or more base64 characters with a digit or a plus sign
+- the file has no call or command that can fill the block, such as `replace(`,
+  `format(`, `split(`, `template(` or `sed`
+
+Every other short block is reported, also an empty one and one with a word in it.
 
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
@@ -1663,10 +1670,12 @@ Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
 comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored when
 the entire value is fixed: a single string literal, a template literal without
 interpolation, fixed strings joined with `+`, or `null`, with brackets around
-the value or a joined piece allowed. Code that only reads
-`props.dangerouslySetInnerHTML`, for example to compare it, is ignored too. One variable among the joined pieces and
-interpolated templates are still reported. Use `textContent`, an escaping
-template engine or a maintained sanitizer.
+the value or a joined piece allowed. One variable among the joined pieces and
+interpolated templates are still reported. `props.dangerouslySetInnerHTML` and its
+`__html` are ignored in a comparison with `==`, `!=`, `===` or `!==`, also behind
+`typeof`, and as the whole condition in `if (props.dangerouslySetInnerHTML)`. Every
+other use is reported. Use `textContent`, an escaping template engine or a
+maintained sanitizer.
 
 ## repo/child-process-injection
 
@@ -2071,15 +2080,18 @@ Flags entries in `dependencies`, `devDependencies`, `optionalDependencies` and
 repository shorthand such as `owner/repo`, `github:owner/repo` or `gist:<id>`
 instead of a registry semver version.
 
-Two forms are accepted, because nothing outside the repository can change them:
+Two forms are accepted, because a tag or branch that moves cannot change them:
 
-- a git source that ends in a full 40 character commit, as in
-  `github:owner/repo#<commit>` or `git+https://host/owner/repo.git#<commit>`. A
-  tag, a branch, a `semver:` range and a short commit are reported, and so is
-  every address without encryption
-- a folder inside the scanned folder, as in `file:../lib`. A path that leaves it,
-  an absolute path and an archive such as `lib.tgz` are reported. A link in the
-  path is not followed
+- a git address that ends in a full 40 character commit: `owner/repo#<commit>`,
+  also with `github:`, `gitlab:` or `bitbucket:` before it or as an `https://`
+  address of one of the three, `git+https://`, `git+ssh://`, `ssh://` and `git@`.
+  A tag, a branch, a `semver:` range and a short commit are reported, also a commit
+  in capital letters or behind `commit=`, which npm reads as the name of a branch,
+  and so is every address without encryption
+- a folder inside the scanned folder whose `package.json` this scan has read, as in
+  `file:../lib`. A path that leaves the scanned folder, a folder that is not
+  scanned, such as `node_modules`, `vendor`, `dist` or an excluded one, a path
+  through a link, an absolute path and an archive such as `lib.tgz` are reported
 
 ```json
 {

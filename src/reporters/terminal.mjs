@@ -198,15 +198,17 @@ export function formatTerminal(result, options = {}) {
     out.push(paint(color, ANSI.bold, cleanPath(findings[0].file ?? '(repository)')));
     const entries = isLong ? foldFile(findings, { indent: DETAIL, width }) : findings.map((finding) => ({ finding, others: [] }));
     for (const { finding, others } of entries) {
-      // The fix is the same for every finding of a rule, so a long report says it once.
-      const hasFix = !explained.has(finding.ruleId);
-      if (isLong) explained.add(finding.ruleId);
-      out.push(...findingLines(finding, color, { others, hasFix }));
+      // Most findings of a rule have the same fix, so a long report says each one once.
+      const step = JSON.stringify([finding.ruleId, finding.fix]);
+      const hasFix = !explained.has(step);
+      if (isLong) explained.add(step);
+      // One at a time: a call with 100,000 values and more can fail.
+      for (const line of findingLines(finding, color, { others, hasFix })) out.push(line);
     }
   }
   if (grouped.length > 0) {
     if (alone.length > 0) out.push('');
-    out.push(...groupedLines(grouped, { style, width, repository: options.repository }));
+    for (const line of groupedLines(grouped, { style, width, repository: options.repository })) out.push(line);
   }
 
   if (!quiet && result.findings.length > printed) {

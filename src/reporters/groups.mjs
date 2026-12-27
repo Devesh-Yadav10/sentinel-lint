@@ -25,6 +25,11 @@ function groupBy(items, keyOf) {
   return [...groups.values()];
 }
 
+/** True for the same name, for "NAME" next to "$NAME", and for the ref of "owner/repo@v1". */
+function saysAlready(shown, name) {
+  return shown === name || shown === `$${name}` || name === `$${shown}` || shown.endsWith(`@${name}`);
+}
+
 /**
  * The quoted names of each finding of a group, without those that all of its
  * messages share. `all` keeps them, for a group whose message is not shown.
@@ -35,8 +40,7 @@ function namesIn(findings, all = false) {
   return quoted.map((names) => {
     const shown = [];
     names.forEach((name, index) => {
-      // The ref of "owner/repo@v1" and "$NAME" for "NAME" are names of their own in the message.
-      if (differs[index] && !shown.some((other) => other.includes(name.slice(1, -1).replace(/^\$/, '')))) shown.push(name);
+      if (differs[index] && !shown.some((other) => saysAlready(other.slice(1, -1), name.slice(1, -1)))) shown.push(name);
     });
     return shown.join(' ');
   });
@@ -118,7 +122,8 @@ export function groupedLines(findings, { style, width = WIDEST, repository }) {
       for (const part of parts) {
         if (byName) out.push(`    ${part[0].name}, ${part.length} ${plural(part.length, 'place')}`);
         for (const places of groupBy(part, ({ finding }) => finding.file)) {
-          out.push(...placeLines(places.map(({ finding }) => finding), places.map(({ name }) => (byName ? '' : name)), byName ? '      ' : '    ', room));
+          const shown = places.map(({ name }) => (byName ? '' : name));
+          for (const line of placeLines(places.map(({ finding }) => finding), shown, byName ? '      ' : '    ', room)) out.push(line);
         }
       }
     }
