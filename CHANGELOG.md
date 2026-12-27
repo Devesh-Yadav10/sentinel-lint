@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-26
+
 ### Added
 
 - Added `terraform/redshift-unencrypted-cluster`, which reports a Redshift cluster that sets `encrypted = false`. Contributed by [@Kartikey22196](https://github.com/Kartikey22196) in [#220](https://github.com/draarivpatel-ui/sentinel-lint/pull/220).
@@ -353,7 +355,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.2...v0.13.0
 [0.12.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.0...v0.12.1
