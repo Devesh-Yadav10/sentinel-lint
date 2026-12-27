@@ -12,7 +12,7 @@ import { buildIgnoreMap, hasIgnoreMarkers } from './ignore.mjs';
 import { withLimits } from './limits.mjs';
 import { loadBuiltinRules } from './rules/index.mjs';
 import { endWorkflowScan, startWorkflowScan } from './rules/workflow-steps.mjs';
-import { compareText as compareStrings } from './text.mjs';
+import { compareText as compareStrings, singleLine } from './text.mjs';
 import { walkRepository } from './walk.mjs';
 
 const MAX_DIAGNOSTICS = 100;
@@ -397,7 +397,9 @@ export async function scan(options = {}) {
       message,
     };
 
-    if (typeof partial.note === 'string' && partial.note.trim() !== '') finding.note = partial.note.trim();
+    if (typeof partial.note === 'string' && partial.note.trim() !== '') finding.note = singleLine(partial.note).trim();
+    // Kept off every report. A baseline has to tell the two severities apart.
+    if (partial.lesser === true && rule.lesserSeverity !== undefined) finding.lesser = true;
     if (related.length > 0) {
       finding.related = related;
     }
@@ -465,6 +467,7 @@ export async function scan(options = {}) {
         root: walked.root,
         config,
         files: walked.files,
+        workflowsRead: walked.workflowsRead,
         paths: repositoryPaths,
         read: readRepositoryFile,
         report: () => {},
@@ -502,6 +505,7 @@ export async function scan(options = {}) {
         root: walked.root,
         config,
         files: walked.files,
+        workflowsRead: walked.workflowsRead,
         paths: repositoryPaths,
         read: readRepositoryFile,
         report: () => {},

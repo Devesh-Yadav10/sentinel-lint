@@ -14,14 +14,15 @@ Severity meanings:
 ## Who can write an input
 
 The title of a pull request is written by anyone. An input is not: it is set by
-the person who starts the workflow by hand, which takes write access, or by the
-workflow that calls it. `actions/script-injection`,
-`actions/github-script-injection`, `actions/env-file-injection` and
-`actions/expression-dataflow` therefore report a finding as a `warning` when the
-text in it only comes from inputs that no outside contributor can write:
+the person who starts the workflow by hand, or by the workflow that calls it.
+`actions/script-injection`, `actions/github-script-injection`,
+`actions/env-file-injection` and `actions/expression-dataflow` therefore report a
+finding as a `warning` when all of its text is known, and comes from inputs that
+no outside contributor can write:
 
-- `inputs.NAME` in a workflow with `workflow_dispatch` and without
-  `workflow_call`, and `github.event.inputs.NAME`
+- `inputs.NAME` and `github.event.inputs.NAME` in a workflow with
+  `workflow_dispatch` and without `workflow_call`, which takes write access to
+  start, when nothing in the repository starts it
 - the input of a reusable workflow, or of an action below `.github`, that is
   called in this repository, when every call passes a value that is surely fixed
 
@@ -41,16 +42,30 @@ numbers, hashes and account names of the event, `runner`, `vars` and `secrets`,
 the result of a step or job, and `env` and `matrix` values made from these.
 `github.ref_name` is one of them because no event puts the branch of a fork there.
 
-The severity of the rule stays when a call passes anything else: the output of a
-step or job, a matrix made from one, other fields of the event, a variable that
-no `env:` lists, or a variable of a job with a script that names `GITHUB_ENV`. The
-output may hold fixed text all the same, but the scanner does not follow it. The
-same goes for such a value next to an input in one expression.
+Everything else is not known, and the severity of the rule stays:
 
-The severity also stays when the callers are not known: for an action outside
-`.github`, which other repositories use, for a reusable workflow or action that
-nothing in the repository calls, and in a scan of a single file. A variable that a
-third-party action or a script file sets again under the same name is not seen.
+- A call passes the output of a step or job, a matrix made from one, or another
+  field of the event. The output may hold fixed text all the same, but the
+  scanner does not follow it. The same goes for such a value next to an input.
+- A call passes a variable that no `env:` lists, or one of the workflow or job
+  behind the first step. Every step, action or program can write it again through
+  `GITHUB_ENV`.
+- Another variable that is not known reaches the same place in the script, as in
+  `X="$A $B"; eval "$X"`.
+- A script or workflow here can start the workflow with inputs: `gh workflow run`,
+  the REST API, `createWorkflowDispatch` or an action made for it. When the name
+  of the workflow is not fixed there, that counts for all of them. Fixed inputs
+  and a start without inputs do not count.
+- A workflow was not read, because it is excluded, too large, a link or not valid
+  YAML, or because the scan is of one file or folder only. So was a local action
+  that a workflow uses, for example one from another checkout.
+- The callers are not in this repository: an action outside `.github`, which other
+  repositories use, or a reusable workflow or action that nothing here calls with
+  `./`.
+
+Two things are not looked at. Another repository can call a reusable workflow that
+is also called here, and it can start a workflow here with a token. The scanner
+only sees this one.
 
 With `--fail-on error`, or `fail-on: high` in the GitHub Action, a warning does
 not fail the build. To give every finding of a rule the same severity again, name

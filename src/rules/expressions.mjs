@@ -87,15 +87,21 @@ const FIXED_GITHUB = new Set([
   'workspace',
 ]);
 // Event fields with a number, a hash, a date, a fixed word or an account name.
+// "action" is not one: the sender of a repository_dispatch event writes it.
 const FIXED_EVENT_FIELDS = new Set([
-  'action', 'after', 'before', 'conclusion', 'created_at', 'draft', 'full_name', 'head_sha', 'id', 'login', 'merge_commit_sha', 'merged',
+  'after', 'before', 'conclusion', 'created_at', 'draft', 'full_name', 'head_sha', 'id', 'login', 'merge_commit_sha', 'merged',
   'node_id', 'number', 'run_attempt', 'run_number', 'schedule', 'sha', 'status', 'type', 'updated_at',
+]);
+// Event objects that GitHub fills. A deployment or a client payload has text of its sender.
+const GITHUB_OBJECTS = new Set([
+  'issue', 'comment', 'pull_request', 'review', 'thread', 'discussion', 'answer', 'commits', 'head_commit', 'workflow_run', 'workflow_job',
+  'check_run', 'check_suite', 'milestone', 'label', 'sender', 'organization', 'installation', 'merge_group', 'forkee',
 ]);
 // Contexts that the runner, the workflow file or the owners of the project fill.
 const FIXED_CONTEXTS = new Set(['runner', 'strategy', 'secrets', 'vars', 'job']);
 
 /** True when no outside contributor has a say in the text of this path. */
-function isFixedPath(path) {
+export function isFixedPath(path) {
   if (FIXED_CONTEXTS.has(path[0])) return true;
   const last = path[path.length - 1];
   if (path[0] === 'steps') return path.length === 3 && (last === 'outcome' || last === 'conclusion');
@@ -109,7 +115,8 @@ function isFixedPath(path) {
   if (path[2] === 'repository') return true;
   if (path[2] === 'release') return path.length === 4 && (last === 'tag_name' || last === 'target_commitish' || FIXED_EVENT_FIELDS.has(last));
   if (path[2] === 'pull_request' && path[3] === 'base' && last === 'ref') return path.length === 5;
-  return FIXED_EVENT_FIELDS.has(last) || (path.length === 3 && last === 'ref');
+  if (path.length === 3) return last === 'ref' || FIXED_EVENT_FIELDS.has(last);
+  return GITHUB_OBJECTS.has(path[2]) && FIXED_EVENT_FIELDS.has(last);
 }
 
 /** Name of the input that this path reads, or null for any other context. */
@@ -129,6 +136,7 @@ class EnvScope {
     this.multiline = parent !== null && parent.multiline;
     this.outsider = parent !== null && parent.outsider;
     this.inputs = parent === null ? NO_INPUTS : parent.inputs;
+    this.unknown = parent !== null && parent.unknown;
     // Names of matrix keys with a value that is not followed, or true for all.
     this.unknownMatrix = parent === null ? true : parent.unknownMatrix;
   }
@@ -146,12 +154,43 @@ class EnvScope {
     return false;
   }
 
-  set(name, value) {
-    this.values.set(name, value);
+  /**
+   * Add a value. On Linux and macOS `a` and `A` are two variables, and an
+   * expression does not say which one it means there, so both count.
+   */
+  set(name, given) {
+    const key = name.toLowerCase();
+    const before = this.get(key);
+    let value = { ...given, spellings: [name] };
+    if (before !== undefined && before.spellings.some((spelling) => spelling !== name)) {
+      value = {
+        ...value,
+        spellings: [...new Set([...before.spellings, name])],
+        untrusted: before.untrusted || given.untrusted,
+        multiline: before.multiline || given.multiline,
+        ...joinSources([before, given, { ...NOTHING, unknown: this.isReplaceable(key) }]),
+        paths: [...before.paths, ...given.paths].slice(0, MAX_PATH_SEGMENTS),
+      };
+    }
+    this.values.set(key, value);
     this.untrusted ||= value.untrusted;
     this.multiline ||= value.multiline;
     this.outsider ||= value.outsider;
+    this.unknown ||= value.unknown === true;
     this.inputs = joinInputs([this.inputs, value.inputs]);
+  }
+
+  /** Every variable that a script names, or all of them when it can read any. */
+  sourcesIn(script) {
+    const text = script.replace(/\$\{\{.*?\}\}/gs, ' ');
+    if (/\$\{!|\bprintenv\b|(?:^|[\s;|&(`])env\b(?!:)|\bdeclare\s+-\w*[nx]/.test(text)) return [{ name: null, outsider: this.outsider, inputs: this.inputs, unknown: true }];
+    const found = [];
+    for (const name of new Set(text.match(/[A-Za-z_]\w*/g) ?? [])) {
+      const value = this.get(name.toLowerCase());
+      if (value === undefined || !value.spellings.includes(name)) continue;
+      found.push({ name, ...joinSources([value, { ...NOTHING, unknown: this.isReplaceable(name.toLowerCase()) }]) });
+    }
+    return found;
   }
 }
 
@@ -536,7 +575,7 @@ export function findExpressions(text) {
   return found;
 }
 
-/** Scope of a job with a step that writes to GITHUB_ENV, which replaces env values from outside a step. */
+/** Scope behind the first step of a job. Through GITHUB_ENV that step can replace every env value from outside a step. */
 export function withEnvWrites(parent) {
   const scope = new EnvScope(parent);
   scope.writesEnv = true;
@@ -570,7 +609,7 @@ export function nestScope(parent, entries) {
   const scope = new EnvScope(parent);
   for (const entry of entries) {
     const described = findExpressions(entry.value).map((found) => describeExpression(found.text, parent));
-    scope.set(entry.name.toLowerCase(), {
+    scope.set(entry.name, {
       value: entry.value,
       // An env value that is only true or false carries no text to later steps.
       untrusted: described.some((item) => item.prints),
