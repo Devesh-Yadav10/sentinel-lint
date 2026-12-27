@@ -169,11 +169,13 @@ the next redirection.
 
 A file is the same one under another spelling of its path, such as `./file`, and
 a `cd` is followed. Running it by its path, as in `./file`, counts like
-`bash file`. Fixed text in the file, also from a here-document with a quoted
-delimiter, is judged where the file is run, like `bash -c '...'`: an unquoted
-`$NAME` in it is reported when `NAME` holds untrusted text and is exported, as
-every `env` name is. A file that `.` or `source` reads also sees names that are
-not exported.
+`bash file`. A name without a slash is looked up on PATH and is not followed. A
+write inside `$(...)`, `<(...)` or `bash -c '...'` counts for the commands behind
+it, but emptying the file there does not end the finding. Fixed text in the file,
+also from a here-document with a quoted delimiter, is judged where the file is
+run, like `bash -c '...'`: an unquoted `$NAME` in it is reported when `NAME` holds
+untrusted text and is exported, as every `env` name is. A file that `.` or
+`source` reads also sees names that are not exported.
 
 The finding ends when the file is surely emptied before it runs, as in
 `: > file`, or gets only fixed text. It stays when the redirection might be
