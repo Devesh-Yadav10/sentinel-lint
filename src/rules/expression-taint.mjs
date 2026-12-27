@@ -1220,7 +1220,7 @@ const FUNCTION_NAME_RE = /^[^\s"'`\\$=*?![\]{}<>|&;()]+$/;
 function collectFunctionBodyWords(tokens, functionBraces) {
   const marked = new Map();
   const keywords = functionKeywords(tokens);
-  let nextFunctionBody = 0;
+  let bodyName = null;
   const wordText = (token) => (token !== undefined && token.type === 'word' ? staticWordText(token) : null);
   const newline = (token) => token !== undefined && token.type === 'operator' && token.operator === 'newline';
   const unquotedWord = (token, value) => (
@@ -1231,12 +1231,13 @@ function collectFunctionBodyWords(tokens, functionBraces) {
     staticWordText(token) === value
   );
   function functionBrace(index) {
-    const name = wordText(tokens[index]);
+    let name = wordText(tokens[index]);
     let cursor = -1;
     if (keywords.has(index)) {
       cursor = index + 1;
       while (newline(tokens[cursor])) cursor += 1;
-      if (wordText(tokens[cursor]) === null) return -1;
+      name = wordText(tokens[cursor]);
+      if (name === null) return -1;
       cursor += 1;
       if (tokens[cursor]?.operator === '(' && tokens[cursor + 1]?.operator === ')') cursor += 2;
     } else if (
@@ -1251,13 +1252,14 @@ function collectFunctionBodyWords(tokens, functionBraces) {
     while (newline(tokens[cursor])) cursor += 1;
     if (!unquotedWord(tokens[cursor], '{')) return -1;
     functionBraces?.add(tokens[cursor]);
+    bodyName = name;
     return cursor;
   }
 
   for (let index = 0; index < tokens.length; index += 1) {
     const cursor = functionBrace(index);
     if (cursor === -1) continue;
-    const bodies = [++nextFunctionBody];
+    const bodies = [{ name: bodyName }];
     let end = cursor + 1;
     let atCommandPosition = true;
     let skipRedirectionTarget = false;
@@ -1275,7 +1277,7 @@ function collectFunctionBodyWords(tokens, functionBraces) {
         } else if (nested !== -1) {
           // A nested function's locals stop at its own closing brace.
           end = nested;
-          bodies.push(++nextFunctionBody);
+          bodies.push({ name: bodyName });
           continue;
         } else if (atCommandPosition && unquotedWord(token, '{')) {
           bodies.push(bodies.at(-1));
@@ -2299,7 +2301,8 @@ class WrittenFiles {
   constructor(outer = null) {
     this.outer = outer;
     // The names that a new shell gets. Like the folder, a subshell keeps its changes to itself.
-    this.exported = { names: new Set(), outer: outer?.folder.exported ?? null };
+    // `unsure` has those of functions whose call is not followed. No `export -n` takes them back.
+    this.exported = { names: new Set(), unsure: new Set(), outer: outer?.folder.exported ?? null };
     this.folder = { ...(outer?.folder ?? START_FOLDER), exported: this.exported };
     this.fixedValue = outer?.fixedValue;
     this.byName = new Map();
@@ -2308,7 +2311,7 @@ class WrittenFiles {
   }
 
   isExported(name) {
-    for (let scope = this.folder.exported; scope !== null; scope = scope.outer) if (scope.names.has(name)) return true;
+    for (let scope = this.folder.exported; scope !== null; scope = scope.outer) if (scope.names.has(name) || scope.unsure?.has(name)) return true;
     return false;
   }
 
@@ -4433,7 +4436,7 @@ function fixedOutputText(command, words, { baseName, effectiveIndex }, context) 
     }
     if (heredoc === null || heredoc.expands || heredoc.shellFed) return null;
     const start = heredoc.baseOffset + heredoc.bodyStart;
-    const body = context.script.slice(heredoc.bodyStart, heredoc.contentEnd);
+    const body = `${context.script.slice(heredoc.bodyStart, heredoc.contentEnd)}\n`;
     if (!heredoc.stripTabs) return { text: body, spots: [{ at: 0, start }] };
     const spots = [];
     let removed = 0;
@@ -4446,17 +4449,28 @@ function fixedOutputText(command, words, { baseName, effectiveIndex }, context) 
   }
   let args = words.slice(effectiveIndex + 1);
   if (!args.every(isFixedWord)) return null;
-  if (baseName === 'echo') while (/^-[neE]+$/.test(staticWordText(args[0]) ?? '')) args = args.slice(1);
-  else if (/^%[sb](?:\\n)?$/.test(staticWordText(args[0]) ?? '')) args = args.slice(1);
-  else if (args.length !== 1 || /%/.test(staticWordText(args[0]))) return null;
-  // The blank keeps the places of the text behind a line break.
-  const text = args.map((word) => staticWordText(word).replace(/\\n/g, ' \n')).join(baseName === 'echo' ? ' ' : '\n');
-  const spots = [];
-  let at = 0;
-  for (const word of args) {
-    spots.push({ at, start: word.parts[0]?.start ?? word.start });
-    at += staticWordText(word).length + 1;
+  // What the command writes behind each argument, and behind the last one.
+  let between = ' ';
+  let end = '\n';
+  let readsEscapes = true;
+  if (baseName === 'echo') {
+    for (; /^-[neE]+$/.test(staticWordText(args[0]) ?? ''); args = args.slice(1)) if (staticWordText(args[0]).includes('n')) end = '';
+  } else {
+    const [, line] = /^%[sb](\\n|\n)?$/.exec(staticWordText(args[0]) ?? '') ?? [null, null];
+    if (line === null && (args.length !== 1 || /%/.test(staticWordText(args[0])))) return null;
+    readsEscapes = !/^%s/.test(staticWordText(args[0]));
+    if (line !== null) args = args.slice(1);
+    between = end = line ? '\n' : '';
   }
+  const spots = [];
+  let text = '';
+  for (const word of args) {
+    if (spots.length > 0) text += between;
+    spots.push({ at: text.length, start: word.parts[0]?.start ?? word.start });
+    // The blank keeps the places of the text behind a line break.
+    text += readsEscapes ? staticWordText(word).replace(/\\n/g, ' \n') : staticWordText(word);
+  }
+  text += end;
   return args.length === 0 ? null : { text, spots };
 }
 
@@ -4901,7 +4915,7 @@ function analyzeWrittenScript(words, commandIndex, file, state, events, context)
   const pieces = [];
   for (let piece = last; piece !== null && spendBudget(budget); piece = piece.before) pieces.push(piece);
   pieces.reverse();
-  const code = pieces.map(({ text }) => text).join('\n');
+  const code = pieces.map(({ text }) => text).join('');
   const program = commandBaseName(staticWordText(words[commandIndex]));
   const shell = file.direct ? commandBaseName(SHEBANG_RE.exec(code)?.[1] ?? 'bash') : POSIX_SHELLS.has(program) ? program : null;
   if (shell !== null && !POSIX_SHELLS.has(shell)) return;
@@ -4927,7 +4941,7 @@ function analyzeWrittenScript(words, commandIndex, file, state, events, context)
   let length = 0;
   for (const piece of pieces) {
     for (const { at, start } of piece.spots) spots.push({ at: length + at, start });
-    length += piece.text.length + 1;
+    length += piece.text.length;
   }
   const place = (offset) => {
     if (offset === null || offset < WRITTEN_TEXT_OFFSET) return offset;
@@ -4950,18 +4964,18 @@ function analyzeWrittenScript(words, commandIndex, file, state, events, context)
   }
 }
 
-/** How often a script has each word that can be the name of a function. */
-function countWords(script) {
-  const counts = new Map();
-  for (const [word] of script.matchAll(/[^\s"'`\\$=*?![\]{}<>|&;()]+/g)) counts.set(word, (counts.get(word) ?? 0) + 1);
-  return counts;
-}
-
 /** The innermost block around a command that has a shell of its own, or null. */
 function shellFrame(command) {
   let { frame } = command;
   while (frame !== null && frame.ownShell !== true) frame = frame.parent;
   return frame;
+}
+
+/** The names that a function exports, and those of the script when a call of it is not followed. */
+function functionExports({ writtenScripts }, name) {
+  if (writtenScripts === null) return null;
+  if (!writtenScripts.functionExports.has(name)) writtenScripts.functionExports.set(name, { names: new Set(), always: null });
+  return writtenScripts.functionExports.get(name);
 }
 
 /** True when a function of this script changes the folder of its caller. */
@@ -5028,10 +5042,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
   // Where the script is. A subshell and a function body have a place of their own.
   let scriptFolder = state.files.folder;
   const bodyFolders = new Map();
-  // The name of each function body, and how often the script has that word. Once means that nothing calls it.
-  const bodyNames = new Map();
-  let definedName;
-  const wordCounts = functions.size === 0 ? new Map() : countWords(context.script);
+  const exportScopes = new Map();
   // What a subshell changed with a builtin, to be put back behind it.
   const subshells = [];
   // Descriptors that the command around this code already opened, and later the
@@ -5072,9 +5083,6 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const classification = command.classification ?? classifyCommand(words);
     const resolved = commandResolution(classification);
     const defines = command.operatorsBehind[0] === '(' && command.operatorsBehind[1] === ')';
-    if (unquotedStaticWordText(words[0]) === 'function') definedName = staticWordText(words[1]);
-    else if (defines) definedName = resolved.commandName;
-    if (command.inFunctionBody && !bodyNames.has(command.functionBody)) bodyNames.set(command.functionBody, definedName);
     const isDoubleBracketTest = words.some((word) => word.testRegion === true && unquotedStaticWordText(word) === '[[');
     const testRoles = isDoubleBracketTest ? testCommandRoles(words) : null;
     const shTestRoles = !isDoubleBracketTest && resolved.baseName === '[[' ? testCommandRoles(words) : null;
@@ -5171,16 +5179,21 @@ function analyzeTokens(tokens, state, events, outerContext) {
       else state.set(name, provenance);
       noteTaintAdditionForCommand(command, name);
     };
-    const exportNames = (names) => {
-      // Nothing calls the function that this is in.
-      if (command.ownShell || (command.inFunctionBody && wordCounts.get(bodyNames.get(command.functionBody)) === 1)) return;
+    // A subshell and a function body keep an export. A call then takes it from the function.
+    const exportNames = (names, isLocal = false) => {
       const frame = shellFrame(command);
-      if (frame !== null && frame.exported === undefined) {
-        frame.exported = { names: new Set(), outer: state.files.folder.exported };
-        frame.folder = { ...state.files.folder, exported: frame.exported };
+      const holder = frame ?? command.functionBody;
+      if (command.ownShell || !chargeAnalysisWork(context, names.length)) return;
+      if (holder !== null && !exportScopes.has(holder)) {
+        const { folder } = state.files;
+        exportScopes.set(holder, { names: new Set(), outer: folder.exported });
+        state.files.folder = { ...folder, exported: exportScopes.get(holder) };
+        if (frame !== null) frame.folder = state.files.folder;
+        else bodyFolders.set(holder, state.files.folder);
       }
-      const { exported } = frame ?? state.files;
-      for (const name of names) exported.names.add(name);
+      const exported = exportScopes.get(holder) ?? state.files.exported;
+      const kept = frame !== null || holder === null || isLocal ? null : functionExports(context, holder.name);
+      for (const name of names) for (const target of [exported.names, kept?.names, kept?.always]) target?.add(name);
     };
     // The text that a name already has stays when this may not replace it.
     const addTaint = (name, provenance, replaces) => {
@@ -5507,7 +5520,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         const nested = new TaintState(preCommandState);
         analyzeNestedShellCode(word, nested, events, context, null);
         nested.files.passOn(context);
-        exportNames(nested.files.exported.names);
+        exportNames([...nested.files.exported.names, ...nested.files.exported.unsure]);
       }
       if (wordIndex === trapped && wordIndex !== -1) {
         // It runs when the names can have other values.
@@ -5531,6 +5544,16 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const fileUse = file === null ? null : state.files.run(file);
     if (useRank(fileUse) === 3) addEvent(events, fileUse.part, fileUse.provenance, 'shell-input', 'the shell');
 
+    if (!defines && !command.ownShell && context.writtenScripts !== null) for (const { commandName } of candidates) {
+      if (!functions.has(commandName) && !context.writtenScripts.functionExports.has(commandName)) continue;
+      const called = functionExports(context, commandName);
+      exportNames([...called.names]);
+      // Where the function around this call is called is not followed, so it counts for the whole script.
+      if (command.inFunctionBody && shellFrame(command) === null) {
+        called.always = state.files.exported.unsure;
+        for (const name of called.names) called.always.add(name);
+      }
+    }
     const moves = callsFunction ? context.functionsMove && !defines : FOLDER_COMMANDS.has(resolved.commandName);
     if (moves && !command.ownShell) {
       const { folder } = state.files;
@@ -5542,7 +5565,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
     }
 
     if (resolved.commandName === 'export' || (LOCAL_DECLARATIONS.has(resolved.commandName) && /^-\w*x/.test(staticWordText(words[resolved.effectiveIndex + 1]) ?? ''))) {
-      exportNames(words.slice(resolved.effectiveIndex + 1).map((word) => assignmentInfo(word)?.name ?? staticWordText(word)));
+      const names = words.slice(resolved.effectiveIndex + 1).map((word) => assignmentInfo(word)?.name ?? staticWordText(word));
+      if (!/^-\w*n/.test(names[0])) exportNames(names, resolved.commandName !== 'export' && !/^-\w*g/.test(names[0]));
+      else if (command.executionCertain === true) for (const name of names) state.files.exported.names.delete(name);
     }
 
     if (LOCAL_DECLARATIONS.has(resolved.commandName)) {
@@ -5810,7 +5835,7 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash', noclob
   const unproven = [];
   for (const name of state.own.keys()) state.files.exported.names.add(name);
   // The work for the scripts that this one writes, and the uses found in them.
-  const writtenScripts = { budget: { remaining: 50000 }, seen: new Set() };
+  const writtenScripts = { budget: { remaining: 50000 }, seen: new Set(), functionExports: new Map() };
   const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, unproven, writtenScripts, noclobber, bashArrays: shell === 'bash', doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
   // A here-string that is not certain to be data is reported, unless a use of the same text is.
   for (const { part, provenance } of unproven) {

@@ -55,6 +55,8 @@ const INPUTS = {
   'commands in patterns': ['.github/workflows/a.yml', shellStep(fill(': "${y#$(eval "$T")}" ${y/$(a)/b};'))],
   'nested patterns with commands': ['.github/workflows/a.yml', shellStep(`: ${fill('${y/')}$(eval "$T")${fill('/z}')}; : ${fill('${y#$(a ')}`)],
   'exports in nested subshells': ['.github/workflows/a.yml', shellStep(`${fill('(export A; ')}echo '${fill('ls $T; ')}' > f; bash f`)],
+  'functions in many substitutions': ['.github/workflows/a.yml', shellStep(fill('x=$(f(){ :;}; f);'))],
+  'many calls of functions that export': ['.github/workflows/a.yml', shellStep(`f() { ${fill('export A; ')}}; ${fill('f; (f); x=$(f);')}`)],
   'a written file of many arguments': ['.github/workflows/a.yml', shellStep(`printf '%s\\n' ${fill("'ls $T' ")} > f; ${fill('bash f;')}`)],
   'parentheses in a test': ['.github/workflows/a.yml', shellStep(`[[ ${fill('( ')}`)],
   'right sides of a test': ['.github/workflows/a.yml', shellStep(`[[ a =~ ${fill('x|$T')} ]]`)],

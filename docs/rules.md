@@ -168,7 +168,7 @@ file is written. A descriptor copy such as 2>&1 does not end the command or hide
 the next redirection.
 
 A file is the same one under another spelling of its path, such as `./file`, and
-also after a `cd`. Running it by its path, as in `./file`, counts like
+a `cd` is followed. Running it by its path, as in `./file`, counts like
 `bash file`. Fixed text in the file, also from a here-document with a quoted
 delimiter, is judged where the file is run, like `bash -c '...'`: an unquoted
 `$NAME` in it is reported when `NAME` holds untrusted text and is exported, as

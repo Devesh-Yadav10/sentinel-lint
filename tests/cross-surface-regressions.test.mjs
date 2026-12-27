@@ -3957,10 +3957,16 @@ test('an export in a subshell or in a function that nothing calls does not reach
   for (const script of [
     '(export COPY)', '(cd d; export COPY)', '( (export COPY) )', 'x=$(export COPY)', "bash -c 'export COPY'", 'export COPY | cat', '{ export COPY; } | cat',
     'f() { export COPY; }', 'f()\n{\n  export COPY\n}', 'function f {\n  export COPY\n}', 'f() ( export COPY )\nf', 'f() { (export COPY); }\nf',
+    'f() { export COPY; }\n# f is not called here', 'f() { export COPY; }\necho f', 'f() { export COPY; }\n(f)', 'f() { export COPY; }\nf | cat', 'f() { export COPY; }\nx=$(f)', 'f() { export COPY; }\nf &',
+    'f() { export COPY; }\n{ f; } | cat', 'f() { export COPY; }\ng() { export OTHER; }\ng', 'g() { export COPY; }\nf() { (g); }\nf', "f() { export COPY; }\nbash -c 'f'",
+    'export COPY\nexport -n COPY', 'f() { local -x COPY="$COPY"; }\nf', 'f() { declare -x COPY; }\nf',
   ]) assert.equal(run(script), 0, script);
   for (const script of [
     'export COPY', '{ export COPY; }', 'test -f a && export COPY', "eval 'export COPY'", 'cd d\nexport COPY\ncd ..', '(export COPY)\nexport COPY',
     'f() { export COPY; }\nf', 'function f {\n  export COPY\n}\nf', 'g() { export COPY; }\nf() { g; }\nf', 'f() { cd d; export COPY; cd ..; }\nf',
+    // The call can run, or the function around it can.
+    'f() { export COPY; }\nif test -f a; then f; fi', 'f() { export COPY; }\nfor i in 1 2; do f; done', 'f() { g; }\ng() { export COPY; }\nf', 'f() { export COPY; }\ntest -f a && f a b',
+    "f() { export COPY; }\neval 'f'", '"f"() { export COPY; }\n"f"', 'f() { declare -gx COPY; }\nf', 'f() {\n  g() { :; }\n  export COPY\n}\nf', 'export COPY\n(export -n COPY)', 'g() { f; }\nf() { export COPY; }\nexport -n COPY\ng', 'export -n COPY\nexport COPY', 'export COPY\ntest -f a && export -n COPY',
   ]) assert.equal(run(script), 1, script);
   // The file can also be run in the subshell or in the function.
   for (const script of [
@@ -3969,7 +3975,36 @@ test('an export in a subshell or in a function that nothing calls does not reach
     `export COPY\n(echo 'ls $COPY' > f.sh; bash f.sh)`,
     `f() { export COPY; echo 'ls $COPY' > f.sh; bash f.sh; }\nf`,
   ]) assert.equal(events(`COPY="$TAINTED"\n${script}`).length, 1, script);
-  assert.equal(events(`COPY="$TAINTED"\n(export COPY)\n(echo 'ls $COPY' > f.sh; bash f.sh)`).length, 0);
+  for (const script of [
+    `(export COPY)\n(echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `f() { export COPY; }\necho 'ls $COPY' > f.sh\nbash f.sh\nf`,
+  ]) assert.equal(events(`COPY="$TAINTED"\n${script}`).length, 0, script);
+  for (const script of [
+    `f() { export COPY; }\n(f; echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `f() { export COPY; }\nx=$(f; echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `f() { cd d; export COPY; }\nf\necho 'ls $COPY' > f.sh\n./f.sh`,
+  ]) assert.equal(events(`COPY="$TAINTED"\n${script}`).length, 1, script);
+});
+
+test('fixed text is joined as printf and echo write it', () => {
+  for (const script of [
+    `printf '%s' 'echo fixed # ' '$TAINTED' > f.sh`,
+    `printf '%s' 'echo fixed # ' > f.sh\nprintf '%s\\n' '$TAINTED' >> f.sh`,
+    `echo -n 'echo fixed # ' > f.sh\necho '$TAINTED' >> f.sh`,
+    `printf 'echo fixed # ' > f.sh\ncat >> f.sh <<'EOF'\n$TAINTED\nEOF`,
+    `printf '%s\\n' 'echo fixed # \\n$TAINTED' > f.sh`,
+    `printf '%s %s\\n' 'echo fixed #' '$TAINTED' > f.sh`,
+  ]) assert.deepEqual(events(`${script}\nbash f.sh`), [], script);
+  for (const script of [
+    `printf '%s\\n' 'echo fixed # ' '$TAINTED' > f.sh`,
+    `printf '%s' 'ls ' '$TAINTED' > f.sh`,
+    `printf '%b' 'echo fixed # \\n' '$TAINTED' > f.sh`,
+    `echo 'echo fixed # ' > f.sh\nprintf '$TAINTED' >> f.sh`,
+    `echo '' '$TAINTED' > f.sh`,
+  ]) {
+    const found = events(`${script}\nbash f.sh`);
+    assert.deepEqual(found.map(({ start, end }) => [start, end]), [[script.indexOf('$TAINTED'), script.indexOf('$TAINTED') + 8]], script);
+  }
 });
 
 test('a use in fixed text is reported at its place in the script', () => {
