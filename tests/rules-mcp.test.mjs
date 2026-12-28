@@ -217,6 +217,13 @@ test('mcp/unpinned-npx-package requires an exact registry version', async (t) =>
     ['alias@npm:other@${V:-${D}}', 1],
     ['some-server@file:${workspaceFolder}/server', 0],
     ['some-server@https://${env:HOST}/server-1.2.3.tgz', 0],
+    // An unclosed variable runs to the end and is not a fixed version, however deep the default nests.
+    ['some-server@${V:-${D}', 1],
+    ['some-server@${V:-a/b', 1],
+    ['some-server@${V:-latest', 1],
+    ['some-${V@1.2.3', 1],
+    ['@scope/server@${V:-${D}', 1],
+    ['some-server@${V:-${D:-a/b}', 1],
   ];
   for (const [spec, expected] of cases) {
     const result = await scanTree(
@@ -224,6 +231,19 @@ test('mcp/unpinned-npx-package requires an exact registry version', async (t) =>
       manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`),
     );
     assert.equal(byRule(result, 'mcp/unpinned-npx-package').length, expected, spec);
+  }
+});
+
+test('mcp/unpinned-npx-package reads 200,000 nested characters in milliseconds', async (t) => {
+  const deep = `some-server@\${${'${V:-'.repeat(40_000)}1.2.3${'}'.repeat(40_000)}}`;
+  const unclosed = `some-server@\${${'${V:-'.repeat(40_000)}1.2.3`;
+  for (const spec of [deep, unclosed]) {
+    assert.ok(spec.length >= 200_000, spec.length);
+    const start = process.cpuUsage();
+    const result = await scanTree(t, manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`));
+    const { user } = process.cpuUsage(start);
+    assert.equal(byRule(result, 'mcp/unpinned-npx-package').length, 1, 'nested default is not a fixed version');
+    assert.ok(user / 1000 < 5000, `${spec.length} characters took ${Math.round(user / 1000)} ms`);
   }
 });
 

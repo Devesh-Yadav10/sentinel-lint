@@ -66,6 +66,7 @@ function isExactRegistryVersion(version) {
 // `${env:VERSION}`, `${input:version}`, `${VERSION:-latest}` and `$env:VERSION`: the colon is part of the variable, not
 // of a URL or an alias.
 // The default of a variable can hold another one, as in `${V:-${D}}`. Read once from left to right, however deep it is.
+// An unclosed `${` runs to the end of the text: a shell or the MCP client leaves it unresolved, so it is not a fixed version.
 function withoutVariables(text) {
   const out = [];
   const open = [];
@@ -80,6 +81,10 @@ function withoutVariables(text) {
     } else {
       out.push(text[i]);
     }
+  }
+  if (open.length > 0) {
+    out.length = open[0];
+    out.push('$VARIABLE');
   }
   return out.join('').replace(/\$env:\w+/gi, () => '$VARIABLE');
 }

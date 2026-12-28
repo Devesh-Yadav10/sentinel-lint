@@ -7,6 +7,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Fixed
 
 - `mcp/unpinned-npx-package` says that a variable picks the package only when the variable stands in the package name. When the variable stands in the version, as in `some-server@${V:-a/b}` or `@scope/server@${V:-a@b}`, the message is the ordinary no-exact-version one again, like `some-server@${VERSION}` already got, instead of blaming the package name.
+- `mcp/unpinned-npx-package` no longer treats a spec whose variable is left unclosed, as in `some-server@${V:-${D}`, as a pinned version. A shell or the MCP client leaves such a variable unresolved, so the rule reports it; nested defaults, closed or not, are still read once however deep, and 200,000 nested characters take milliseconds.
 
 ## [0.18.0] - 2026-12-28
 
