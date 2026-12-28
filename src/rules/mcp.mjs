@@ -84,6 +84,18 @@ function withoutVariables(text) {
   return out.join('').replace(/\$env:\w+/gi, () => '$VARIABLE');
 }
 
+// True when a variable decides which package npx runs, and not only the version of a fixed package.
+function variablePicksPackage(spec) {
+  const trimmed = withoutVariables(String(spec).trim());
+  const registry = canonicalRegistryPackageSpec(trimmed);
+  if (registry !== null) return registry.name.includes('$VARIABLE');
+  // A spec that is not a registry package: the name is the text before the version.
+  let name = trimmed;
+  const at = trimmed.startsWith('@') ? trimmed.indexOf('@', 1) : trimmed.indexOf('@');
+  if (at !== -1) name = trimmed.slice(0, at);
+  return name.includes('$VARIABLE') || /\$(?:\{|env:)/i.test(name);
+}
+
 export function isPinnedPackageSpec(spec) {
   const trimmed = withoutVariables(String(spec).trim());
   if (trimmed.length === 0) return true;
@@ -223,7 +235,7 @@ const unpinnedNpx = defineRule({
       findings.push({
         line: pkg.node.line,
         column: pkg.node.column,
-        message: /\$(?:\{|env:)/i.test(pkg.value.replace(/@[^@/]*$/, ''))
+        message: variablePicksPackage(pkg.value)
           ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}", where a variable picks the package. Its value can bring in unreviewed code; write the package name and an exact version.`
           : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${packageNameOf(pkg.value)}@<version>".`,
       });

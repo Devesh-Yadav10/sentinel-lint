@@ -2,6 +2,12 @@
 
 All notable changes to sentinel-lint are documented in this file. The format is based on Keep a Changelog, and this project uses Semantic Versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- `mcp/unpinned-npx-package` says that a variable picks the package only when the variable stands in the package name. When the variable stands in the version, as in `some-server@${V:-a/b}` or `@scope/server@${V:-a@b}`, the message is the ordinary no-exact-version one again, like `some-server@${VERSION}` already got, instead of blaming the package name.
+
 ## [0.18.0] - 2026-12-28
 
 ### Added

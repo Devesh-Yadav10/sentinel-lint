@@ -238,6 +238,10 @@ test('mcp/unpinned-npx-package says when a variable picks the package', async (t
   for (const spec of ['some-server', 'some-server@${VERSION}', 'some-server@$env:VERSION', 'alias@npm:other@${V}']) {
     assert.match(await messageFor(spec), /no exact version/, spec);
   }
+  // The variable sits in the version, so the package name is fixed even when the default holds / or @.
+  for (const spec of ['some-server@${V:-a/b}', 'some-server@${V:-a@b}', '@scope/server@${V:-a/b}', 'some-server@${V:-${D}}']) {
+    assert.match(await messageFor(spec), /no exact version/, spec);
+  }
 });
 
 test('mcp/unpinned-npx-package understands the package flag', async (t) => {
