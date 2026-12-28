@@ -1767,10 +1767,10 @@ harmless when its name does not speak of a secret, as `KEY`, `TOKEN`, `PASS`, `P
 addresses, as in `PORT=3000`, `LOG_LEVEL=debug` or `DB_URL=postgres://db:5432/app`. An
 address with a login or a query, a random looking value, a long number and four or more
 words in a row are not harmless. A simple password under a name that says nothing about
-it, as in `COLOR=hunter`, cannot be told from a setting. When a
-line cannot be read, or a comment holds a value that may be a secret, the file is
-reported at its first harmless setting. A file without a harmless setting is not reported
-then, and neither is one with only empty values and placeholders.
+it, as in `COLOR=hunter`, cannot be told from a setting. When no
+setting may be a secret, but a line cannot be read or a comment holds such a value, the
+file is reported at its first harmless setting, and not at all without one. A file with
+only empty values and placeholders is not reported.
 
 Example and sample files are also scanned. Empty values, `true` and `false`,
 obvious placeholders, local addresses such as `http://localhost:8080/api`,

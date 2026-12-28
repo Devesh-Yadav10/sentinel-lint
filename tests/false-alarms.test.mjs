@@ -211,7 +211,7 @@ test('a test page that joins only quoted strings in document.write gets a warnin
     assert.deepEqual(await reportedLines(t, HTML, fixed, file, { config: { lowerTestFindings: false } }), allAs(fixed, 'error'));
   }
   assert.deepEqual(await reportedLines(t, HTML, fixed, 'index.html'), allAs(fixed, 'error'));
-  const plain = [`<p class = "a" id='b'>c</p><style>a > b {}</style>${page("['a', 'b'].join('')")}`];
+  const plain = [`<p id="a"></p>${page("['a'].join('')")}`, `<p class = "a" id='b'>c</p><style>a > b {}</style>${page("['a', 'b'].join('')")}`];
   assert.deepEqual(await reportedLines(t, HTML, plain, 'test/index.html'), allAs(plain, 'warning'));
   const ranges = await scanTree(t, { 'test/index.html': '<script>document.write([\'a\'].join(\'\'))</script>\n<script>document.write([\'b\'].join(\'\'))</script>\n' });
   assert.deepEqual(byRule(ranges, HTML).map(({ severity }) => severity), ['warning', 'warning']);

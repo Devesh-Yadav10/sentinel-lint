@@ -621,7 +621,7 @@ function plainScriptRanges(text) {
         if (char === quote) quote = '';
       } else if (char === '"' || char === "'") {
         // A browser takes a quote in any other place for a part of the name or value.
-        if (!/=\s*$/.test(text.slice(end - 8, end))) return { valid: false };
+        if (text[skipBlanksBack(text, end - 1)] !== '=') return { valid: false };
         quote = char;
       } else if (char === '<') {
         return { valid: false };
