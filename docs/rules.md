@@ -2472,6 +2472,37 @@ nested blocks and other resource types do not match. Variables are not resolved.
 Missing attributes, provider defaults and account encryption settings are
 outside this rule's scope. Findings are capped at 100 per file.
 
+## terraform/s3-bucket-versioning-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags an `aws_s3_bucket` with `versioning { enabled = false }` or an
+`aws_s3_bucket_versioning` resource with
+`versioning_configuration { status = "Disabled" }`. Explicitly disabling S3
+versioning removes the recovery history for overwritten or deleted objects.
+
+```hcl
+# finding
+resource "aws_s3_bucket" "data" {
+  versioning {
+    enabled = false
+  }
+}
+
+# clean
+resource "aws_s3_bucket" "data" {
+  versioning {
+    enabled = true
+  }
+}
+```
+
+Enable versioning with `enabled = true` or `status = "Enabled"`. Comments,
+strings, `data` and `module` blocks, unrelated nested blocks, and enabled or
+unspecified versioning configurations are ignored. Only the matching nested
+configuration blocks on the two resource types are checked. Findings are
+capped at 100 per file.
+
 ## terraform/unencrypted-rds-instance
 
 Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`

@@ -9,6 +9,7 @@ const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
+const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
@@ -24,6 +25,7 @@ const SETTING_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
   ...EBS_NAMES,
   ...CLOUDTRAIL_VALIDATION_NAMES,
+  ...S3_VERSIONING_NAMES,
   ...RDS_ENCRYPTION_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
   ...KMS_ROTATION_NAMES,
@@ -445,6 +447,46 @@ const unencryptedEbsVolume = defineRule({
       findings.push({
         ...positionAt(ctx.text, offset),
         message: 'EBS volume sets encrypted = false, leaving data unencrypted at rest. Set encrypted = true.',
+      });
+    }
+    return findings;
+  },
+});
+
+const s3BucketVersioningDisabled = defineRule({
+  id: 'terraform/s3-bucket-versioning-disabled',
+  title: 'S3 bucket versioning is explicitly disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-770',
+  docsUrl: DOCS + 'terraforms3-bucket-versioning-disabled',
+  rationale:
+    'S3 bucket versioning protects against accidental deletion and ransomware. When it is explicitly disabled, overwritten or deleted objects have no version history to restore.',
+  fix: 'Enable versioning with enabled = true or status = "Enabled" on the bucket versioning configuration.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, S3_VERSIONING_NAMES)) {
+      const resource = block?.parent;
+      const isRootResource = resource?.type === 'resource' && resource.parent === null;
+      const isDisabledBucketVersioning =
+        block?.type === 'versioning' &&
+        isRootResource &&
+        resource.labels[0] === 'aws_s3_bucket' &&
+        (word ?? text) === 'false';
+      const isDisabledVersioningResource =
+        block?.type === 'versioning_configuration' &&
+        isRootResource &&
+        resource.labels[0] === 'aws_s3_bucket_versioning' &&
+        text === 'Disabled';
+      if (!isDisabledBucketVersioning && !isDisabledVersioningResource) continue;
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'S3 bucket versioning is explicitly disabled. Enable versioning to retain recoverable object versions.',
       });
     }
     return findings;
@@ -909,6 +951,7 @@ const unencryptedRdsGlobalCluster = defineRule({
 export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
+  s3BucketVersioningDisabled,
   unencryptedRdsInstance,
   rdsPubliclyAccessible,
   kmsKeyRotationDisabled,

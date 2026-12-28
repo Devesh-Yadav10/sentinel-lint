@@ -308,6 +308,64 @@ test('caps EBS findings and preserves direct attributes after nested blocks', as
   assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
 });
 
+const S3_VERSIONING_RULE_ID = 'terraform/s3-bucket-versioning-disabled';
+
+test('flags explicitly disabled S3 bucket versioning in both resource forms', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket" "legacy" {
+  versioning {
+    enabled = false
+  }
+}
+resource "aws_s3_bucket_versioning" "modern" {
+  versioning_configuration {
+    status = "Disabled"
+  }
+}
+`,
+  });
+  const findings = byRule(result, S3_VERSIONING_RULE_ID);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[3, 5], [8, 5]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-770');
+  assert.match(findings[0].message, /versioning is explicitly disabled/);
+});
+
+test('ignores enabled, missing, unrelated and non-resource versioning settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket" "enabled" {
+  versioning { enabled = true }
+}
+resource "aws_s3_bucket" "missing" {
+  bucket = "example"
+}
+resource "aws_s3_bucket" "wrong_block" {
+  unrelated { enabled = false }
+}
+resource "aws_s3_bucket_versioning" "enabled" {
+  versioning_configuration { status = "Enabled" }
+}
+resource "aws_s3_bucket_versioning" "missing" {
+  bucket = "example"
+}
+resource "aws_s3_bucket_versioning" "wrong_block" {
+  unrelated { status = "Disabled" }
+}
+data "aws_s3_bucket" "read" {
+  versioning { enabled = false }
+  versioning_configuration { status = "Disabled" }
+}
+module "bucket" {
+  versioning { enabled = false }
+  versioning_configuration { status = "Disabled" }
+}
+# resource "aws_s3_bucket" "comment" { versioning { enabled = false } }
+locals { note = "status = \\"Disabled\\"" }
+`,
+  });
+  assert.deepEqual(byRule(result, S3_VERSIONING_RULE_ID), []);
+});
+
 const RDS_RULE_ID = 'terraform/unencrypted-rds-instance';
 
 test('detects explicit unencrypted storage on RDS instances and clusters', async (t) => {
