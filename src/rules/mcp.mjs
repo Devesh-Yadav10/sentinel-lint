@@ -61,7 +61,12 @@ const EXACT_REGISTRY_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(
 const COLON_VARIABLE = /\$\{[^{}]*\}|\$env:\w+/gi;
 
 export function isPinnedPackageSpec(spec) {
-  const trimmed = String(spec).trim().replace(COLON_VARIABLE, () => '$VARIABLE');
+  let trimmed = String(spec).trim();
+  let previous;
+  do {
+    previous = trimmed;
+    trimmed = trimmed.replace(COLON_VARIABLE, () => '$VARIABLE');
+  } while (trimmed !== previous);
   if (trimmed.length === 0) return true;
   if (/^(?:https?:|git\+|file:|\.{1,2}\/|\/)/i.test(trimmed)) return true;
 
