@@ -56,6 +56,7 @@ const INPUTS = {
   'files written in nested substitutions': ['.github/workflows/a.yml', shellStep(`${'x=$('.repeat(7)}${fill('echo "$T" > f;')}${')'.repeat(7)}; ${fill('x=$(y=$(echo "$T" > f));')} bash f`)],
   'fixed text added to a file many times': ['.github/workflows/a.yml', shellStep(`${fill("echo 'ls $T' >> f;")} ${fill('bash f;')}`)],
   'a written file that runs itself': ['.github/workflows/a.yml', shellStep(`echo '${fill('bash f; ls $T; ')}' > f; ${fill('bash f;')}`)],
+  'very long names of written files': ['.github/workflows/a.yml', shellStep(`echo "$T" > f; echo "x & y" > ${fill('a')}; echo "x & y" > ${fill('b')}; : > f; bash f`)],
   'commands in patterns': ['.github/workflows/a.yml', shellStep(fill(': "${y#$(eval "$T")}" ${y/$(a)/b};'))],
   'nested patterns with commands': ['.github/workflows/a.yml', shellStep(`: ${fill('${y/')}$(eval "$T")${fill('/z}')}; : ${fill('${y#$(a ')}`)],
   'exports in nested subshells': ['.github/workflows/a.yml', shellStep(`${fill('(export A; ')}echo '${fill('ls $T; ')}' > f; bash f`)],
