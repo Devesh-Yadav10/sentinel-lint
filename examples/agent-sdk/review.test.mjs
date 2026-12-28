@@ -49,7 +49,7 @@ test('the fake model walks the real tools, nothing is written and the scanner di
 
   assert.match(run.checked.previewText, /Call list_rules/);
   assert.match(run.checked.finalText, /actions\/script-injection/);
-  assert.match(run.checked.finalText, new RegExp(WORKFLOW_PATH.replace(/[./]/g, '\\$&')));
+  assert.ok(run.checked.finalText.includes(WORKFLOW_PATH));
   assert.match(run.checked.previewDiff, /PR_TITLE/);
   assert.doesNotMatch(run.checked.previewDiff, /evil\.example/);
 
