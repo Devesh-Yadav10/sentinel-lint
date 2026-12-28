@@ -91,7 +91,8 @@ export function isPinnedPackageSpec(spec) {
 
   const registry = canonicalRegistryPackageSpec(trimmed);
   if (registry !== null) {
-    if (registry.version === null) return false;
+    // The exact version of a package that a variable names does not say which package comes.
+    if (registry.version === null || registry.name.includes('$VARIABLE')) return false;
     return isExactRegistryVersion(registry.version);
   }
 

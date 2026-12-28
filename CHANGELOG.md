@@ -30,7 +30,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - A scan no longer slows down when several files have the same content and many findings, or when `uses:` in a workflow has a very long path.
 - `actions/pull-request-target-checkout` now reports a privileged workflow that checks out a literal `refs/pull/.../head` or `refs/pull/.../merge` ref. Refs built from a value, as in `refs/pull/${{ inputs.pr }}/merge`, were already reported.
 - `container/remote-add` recognizes `--checksum` only before the source and destination. A download is no longer treated as verified when `--checksum` is its destination.
-- `mcp/unpinned-npx-package` requires an exact version for registry packages. Version ranges, partial versions, tags that can move and a variable such as `@${VERSION}`, `@${env:VERSION}` or `@${V:-${D}}` are reported; loosely written versions that npm reads as one, such as `v=1.2.3`, are not; local paths and URL dependencies keep their existing behavior.
+- `mcp/unpinned-npx-package` requires an exact version for registry packages. Version ranges, partial versions, tags that can move and a variable such as `@${VERSION}`, `@${env:VERSION}` or `@${V:-${D}}` are reported, and so is a variable in the package name; versions written without blanks that npm reads as one, such as `v=1.2.3`, are not; local paths and URL dependencies keep their existing behavior.
 - `mcp/insecure-remote-url` treats the whole IPv4 loopback range and IPv4-mapped IPv6 loopback addresses as local. `0.0.0.0` remains exempt.
 - A configuration file that exists but cannot be inspected now stops an automatically configured scan with exit code 2 instead of silently using defaults.
 - YAML files are read closer to the standard. An anchor counts only in its own document, and a block at the end of a file keeps its last line break. Text on the same line after an end marker (`...`) is reported as invalid and still checked; before, it was skipped without a word.
@@ -474,7 +474,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...v0.15.0
