@@ -14,7 +14,7 @@ const WORD_BEFORE_RE = /(?<![\w$.])[a-z]+$/;
 // "import a", "import { b as a }", "function a", "class a" and what TypeScript declares.
 const BINDING_WORDS = new Set(['function', 'class', 'import', 'as', 'var', 'enum', 'type', 'interface', 'namespace', 'module']);
 const ASSIGNMENT_RE = /^(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])/;
-const WORD_RE = /[\w$\u200c\u200d]+/y;
+const WORD_RE = /(?:[\w$]|[^\x00-\x7f\s])+/y;
 // Words of a type or an expression that another word can follow. Everywhere else a word behind
 // a word or a closed bracket starts the next statement.
 const JOINING_WORDS = new Set(['as', 'satisfies', 'keyof', 'typeof', 'readonly', 'infer', 'unique', 'extends', 'is', 'asserts', 'abstract',
@@ -83,12 +83,20 @@ function fixedNameCheck(code, isFixedValue) {
     return false;
   }
 
+  /** True for the "=" of "!=", "<=" and " >=", but not in "a as B<C>= d" and "a <<= b". */
+  function isComparison(index) {
+    const [before, sign] = code.slice(index - 2, index);
+    return sign === '!' || (sign === '<' && before !== '<') || (sign === '>' && /\s/.test(before));
+  }
+
   /**
    * True when the rest of the statement behind a name may give it a value, in any spelling: "(a) = b",
    * "a as T = b", "[(a = 1)] = b", "for (a! of b)". It does not try to understand the target. An "=" in
-   * brackets that open behind the name is left out, and so is a comparison.
+   * brackets that open behind the name is left out, and so is a comparison. In "a.b = c" and "a[0] = c" the
+   * text itself stays as it is.
    */
   function mayBeTarget(from) {
+    if ('.['.includes(code[from] ?? ';')) return false;
     let before = 'word';
     let index = from;
     while (true) {
@@ -110,7 +118,7 @@ function fixedNameCheck(code, isFixedValue) {
       if (char === '=') {
         if (code[index + 1] === '>') index += 1;
         else if (code[index + 1] === '=') while (code[index + 1] === '=') index += 1;
-        else if (code[index - 1] !== '!' && (code[index - 1] !== '<' || code[index - 2] === '<')) return true;
+        else if (!isComparison(index)) return true;
       } else if (char === '(' || char === '[' || char === '{') {
         index = endOfBlock(index + 1);
       }

@@ -312,6 +312,8 @@ test('only a name that never holds anything but text from the test lowers a find
     'const code = "a";\ncache[hash(code)] = eval(code);',
     'const code = "a";\nconst { a = make("b", code) } = opts;\neval(code);',
     'const code = "a";\nif (check(code)) from = 1;\neval(code);',
+    'const code = "a";\nif (code.length >= 10) run();\nconst long = code >= other;\neval(code);',
+    'const code = "a";\nconst has = code.length > 0 && "a" in table;\neval(code);',
   ];
   assert.deepEqual(await reportedLines(t, EVAL, lowered, 'tests/app.test.js'), allAs(lowered, 'warning'));
   const kept = [
@@ -358,6 +360,9 @@ test('only a name that never holds anything but text from the test lowers a find
     'let code = "a";\n(code as any) ??= load();\neval(code);',
     'let code = "a";\nfor ([(code = "b")] of load()) eval(code);',
     'let code = "a";\nfor (code as any of load()) eval(code);',
+    'let code = "a";\n(code as Réponse) = load();\neval(code);',
+    'let code = "a";\ncode as 応答型 = load();\neval(code);',
+    'let code = "a";\n(code as Array<Prénom>)= load();\neval(code);',
     'let code = "a";\nfunction run() { return (code) = load(); }\neval(code);',
     'let code = "a";\nfor ([, code] of list) eval(code);',
     'const code = "a";\nfunction run(code) { eval(code); }',
