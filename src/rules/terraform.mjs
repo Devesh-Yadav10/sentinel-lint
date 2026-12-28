@@ -9,6 +9,7 @@ const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
+const DYNAMODB_PITR_NAMES = new Set(['enabled']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
@@ -24,6 +25,7 @@ const SETTING_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
   ...EBS_NAMES,
   ...CLOUDTRAIL_VALIDATION_NAMES,
+  ...DYNAMODB_PITR_NAMES,
   ...RDS_ENCRYPTION_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
   ...KMS_ROTATION_NAMES,
@@ -445,6 +447,42 @@ const unencryptedEbsVolume = defineRule({
       findings.push({
         ...positionAt(ctx.text, offset),
         message: 'EBS volume sets encrypted = false, leaving data unencrypted at rest. Set encrypted = true.',
+      });
+    }
+    return findings;
+  },
+});
+
+const dynamodbPitrDisabled = defineRule({
+  id: 'terraform/dynamodb-pitr-disabled',
+  title: 'DynamoDB point-in-time recovery is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-770',
+  docsUrl: DOCS + 'terraformdynamodb-pitr-disabled',
+  rationale:
+    'DynamoDB tables without point-in-time recovery cannot be restored to a specific second after accidental writes or deletions.',
+  fix: 'Set enabled = true in the point_in_time_recovery block of the aws_dynamodb_table resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, DYNAMODB_PITR_NAMES)) {
+      if (
+        (word ?? text) !== 'false' ||
+        block?.type !== 'point_in_time_recovery' ||
+        block.parent?.type !== 'resource' ||
+        block.parent.labels[0] !== 'aws_dynamodb_table'
+      ) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message:
+          'DynamoDB table explicitly disables point-in-time recovery. Set enabled = true in the point_in_time_recovery block.',
       });
     }
     return findings;
@@ -909,6 +947,7 @@ const unencryptedRdsGlobalCluster = defineRule({
 export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
+  dynamodbPitrDisabled,
   unencryptedRdsInstance,
   rdsPubliclyAccessible,
   kmsKeyRotationDisabled,

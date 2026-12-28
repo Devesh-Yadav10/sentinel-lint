@@ -2727,6 +2727,28 @@ counts. Only literal values on resource blocks are checked; omitted settings,
 variables, comments, data sources and modules are not reported. Findings are
 capped at 100 per file.
 
+## terraform/dynamodb-pitr-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags `aws_dynamodb_table` resources that explicitly disable point-in-time
+recovery. Without PITR, a table cannot be restored to a specific second after
+accidental writes or deletions.
+
+```hcl
+resource "aws_dynamodb_table" "sessions" {
+  point_in_time_recovery {
+    enabled = false
+  }
+}
+```
+
+Set `enabled = true` in the `point_in_time_recovery` block. The quoted string
+`"false"` also counts. Only literal values in that nested block of
+`aws_dynamodb_table` resources are checked; TTL and stream settings, omitted
+configuration, variables, comments, data sources and modules are not reported.
+Findings are capped at 100 per file.
+
 ## terraform/open-security-group-ingress
 
 This Terraform security group opens SSH, RDP or all ports to the entire

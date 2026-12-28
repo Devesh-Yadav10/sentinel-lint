@@ -1266,3 +1266,64 @@ test('caps CloudTrail log validation findings', async (t) => {
   });
   assert.equal(byRule(result, CLOUDTRAIL_VALIDATION_RULE_ID).length, 100);
 });
+
+const DYNAMODB_PITR_RULE_ID = 'terraform/dynamodb-pitr-disabled';
+
+test('flags DynamoDB tables with point-in-time recovery explicitly disabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dynamodb_table" "boolean" {
+  point_in_time_recovery {
+    enabled = false
+  }
+}
+resource "aws_dynamodb_table" "quoted" {
+  point_in_time_recovery { enabled = "false" }
+}
+`,
+  });
+  const findings = byRule(result, DYNAMODB_PITR_RULE_ID);
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [[3, 5], [7, 28]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-770');
+  assert.match(findings[0].message, /point-in-time recovery/);
+});
+
+test('ignores enabled, missing and unrelated DynamoDB recovery settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dynamodb_table" "enabled" {
+  point_in_time_recovery { enabled = true }
+}
+resource "aws_dynamodb_table" "missing" {}
+resource "aws_dynamodb_table" "dynamic" {
+  point_in_time_recovery { enabled = var.enabled }
+}
+resource "aws_dynamodb_table" "ttl" {
+  ttl { enabled = false }
+}
+resource "aws_dynamodb_table" "stream" {
+  stream_enabled = false
+}
+resource "aws_dynamodb_table" "direct" { enabled = false }
+resource "aws_other" "unrelated" {
+  point_in_time_recovery { enabled = false }
+}
+data "aws_dynamodb_table" "read_only" {
+  point_in_time_recovery { enabled = false }
+}
+module "table" {
+  point_in_time_recovery { enabled = false }
+}
+# resource "aws_dynamodb_table" "comment" { point_in_time_recovery { enabled = false } }
+`,
+  });
+  assert.deepEqual(byRule(result, DYNAMODB_PITR_RULE_ID), []);
+});
+
+test('caps DynamoDB point-in-time recovery findings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 101 }, (_, i) =>
+      `resource "aws_dynamodb_table" "table${i}" { point_in_time_recovery { enabled = false } }`).join('\n'),
+  });
+  assert.equal(byRule(result, DYNAMODB_PITR_RULE_ID).length, 100);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
