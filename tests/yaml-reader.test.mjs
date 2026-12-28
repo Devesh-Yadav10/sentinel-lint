@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readWorkflow } from '../src/rules/workflow-steps.mjs';
 import { planFixes } from '../src/fix.mjs';
-import { scalarOffset } from '../src/rules/yaml-reader.mjs';
+import { readYaml, scalarOffset } from '../src/rules/yaml-reader.mjs';
 import { byRule, scanTree } from './helpers.mjs';
 
 const WORKFLOW = '.github/workflows/example.yml';
@@ -59,4 +59,14 @@ test('a fix cannot reuse a final block value that includes a newline', async (t)
   const text = HEAD + '      - run: echo "' + title + '"\n        env:\n          LABEL: |\n            ' + title;
   const result = await scanTree(t, { [WORKFLOW]: text });
   assert.deepEqual(planFixes(result).fixed.map((fix) => fix.name), ['PR_TITLE']);
+});
+
+test('text behind an end marker is reported and still read', async (t) => {
+  const step = 'run: echo "${{ github.event.pull_request.title }}"';
+  const text = 'on: pull_request\n' + HEAD.slice(9) + '      - ' + step + '\n... {jobs: {b: {steps: [{' + step + '}]}}}\n';
+  const result = await scanTree(t, { [WORKFLOW]: text });
+  assert.deepEqual(byRule(result, 'actions/script-injection').map((f) => f.line), [6, 7]);
+  assert.ok(result.diagnostics.some((d) => d.code === 'yaml-syntax'));
+  const { documents, errors } = readYaml('a: 1\n... # done\n---\nb: 2\n...\n');
+  assert.deepEqual([documents.length, errors], [2, []]);
 });

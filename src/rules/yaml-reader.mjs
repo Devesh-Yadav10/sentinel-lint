@@ -933,8 +933,9 @@ export function readYaml(input, options = {}) {
       pos += 3;
       continued = false;
       if (!opens) {
-        skipLine();
-        continue;
+        skipToToken();
+        if (pos >= size || firstOnLine()) continue;
+        fail('unexpected text after the end of the document', pos);
       }
     }
     const before = pos;
