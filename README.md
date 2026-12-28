@@ -31,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **86 security rules**, scans offline and has no runtime dependencies.
+It ships **87 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -99,13 +99,13 @@ or drive the read only MCP server in a repository you do not trust; see
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 16 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
+| Source hygiene | 17 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS or JWT verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
 | Terraform | 11 | S3 buckets with a public ACL or with public ACL blocking turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, public RDS databases and Redshift clusters, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 86 rules</b></summary>
+<summary><b>See all 87 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -178,6 +178,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`repo/python-hashlib-weak-hash`](docs/rules.md#repopython-hashlib-weak-hash) | warning | Python `hashlib` call with MD5 or SHA-1 |
 | [`repo/python-ssl-unverified-context`](docs/rules.md#repopython-ssl-unverified-context) | error | Python `ssl._create_unverified_context` disables certificate verification |
 | [`repo/python-verify-false`](docs/rules.md#repopython-verify-false) | error | Python `requests` or `httpx` call with `verify=False` |
+| [`repo/python-jwt-decode-verify-false`](docs/rules.md#repopython-jwt-decode-verify-false) | error | Python PyJWT `jwt.decode` told to skip the signature check |
 | [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script) | error | Install lifecycle script runs risky command |
 | [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency) | warning | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand |
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |

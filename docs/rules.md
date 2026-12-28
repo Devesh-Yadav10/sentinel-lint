@@ -2199,6 +2199,37 @@ Not covered: calls on a session or client object, `session.verify = False`,
 other `httpx` functions, and a value that comes from a variable or from
 `**kwargs`.
 
+## repo/python-jwt-decode-verify-false
+
+- Severity: error
+- CWE: CWE-347
+- Files: `**/*.py`
+
+Flags PyJWT `jwt.decode(...)` calls that pass `verify=False` or
+`options={"verify_signature": False}` (single or double quotes). Without the
+signature check anyone can forge the claims of a token.
+
+PyJWT 2 ignores `verify=False` and still checks the signature. PyJWT 1.x skips
+the check. The rule does not know which version is installed, so it reports the
+argument in both cases; with PyJWT 2 you can simply remove it.
+
+```python
+import jwt
+
+jwt.decode(token, options={"verify_signature": False})  # finding
+jwt.decode(token, verify=False)  # finding (skips the check in PyJWT 1.x)
+jwt.decode(token, secret, algorithms=["HS256"])  # clean
+```
+
+Imported names such as `import jwt as j`, `from jwt import decode` and
+`from jwt import decode as dec` are followed. Comments, string literals and
+nested calls such as `jwt.decode(load(x, verify=False), key)` are ignored.
+
+Not covered: `options=dict(verify_signature=False)`, options passed by position
+or in parentheses, a key that is joined, escaped or an f-string, calls inside an
+f-string, values passed through a variable such as `options=opts` or
+`verify=flag`, `**kwargs`, `jwt.decode_complete` and `jwt.PyJWT().decode`.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
