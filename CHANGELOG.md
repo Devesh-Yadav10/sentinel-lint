@@ -13,6 +13,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - A scan reads up to 100,000 files, no longer 20,000. A repository with a number between the two was an incomplete scan and is a complete one now, so its first scan takes longer and can report many more findings, all from files that were not read before. An input of a workflow or action can become a warning, because all of its callers are known now. A `maxFiles` in the configuration works as before.
 - A scan stops when the texts of the files take 40 percent of the memory that Node.js has, and at 1 GB at the latest. It is incomplete then, with `text-limit` as the reason, and the message says what helps. Before, such a scan could end without a report because the memory was full. A `maxFiles` above 100,000 raises the 1 GB too.
 - A report holds up to 300,000 findings, or fewer with little memory. A scan with more is incomplete, with `finding-scan-limit` as the reason, and leaves out those with the lowest severity first. Before, such a scan could end without a report.
+- A scan takes less time, most of all in large repositories. Many files are read at the same time, and text is only taken apart for a rule when the file has a word that this rule looks for. Findings, their order, exit codes and limits stay the same.
 - A scan needs less memory. The lines of a file are only split when a rule asks for them, a byte order mark no longer doubles the memory of a file, and the trees of very many Kubernetes, Compose, GitLab and CircleCI files are no longer all kept.
 
 ### Fixed
