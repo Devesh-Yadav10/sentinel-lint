@@ -1,0 +1,431 @@
+/**
+ * Harmless code that people often see first in a report, and next to each shape the
+ * near misses that have to stay.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { applyBaseline, formatBaseline, loadBaseline } from '../src/baseline.mjs';
+import { ConfigError, validateConfig } from '../src/config.mjs';
+import { run } from '../src/cli.mjs';
+import { toSarif } from '../src/reporters/sarif.mjs';
+import { formatTerminal } from '../src/reporters/terminal.mjs';
+import { isTestFile } from '../src/test-files.mjs';
+import { byRule, captureStream, makeTree, scanTree } from './helpers.mjs';
+
+const TOKEN = 'repo/hardcoded-token';
+const EVAL = 'repo/dangerous-eval';
+const HTML = 'repo/dangerous-html-sink';
+const CHILD = 'repo/child-process-injection';
+const DOTENV = 'repo/committed-dotenv';
+
+/** The lines with a finding, one file for each line, so that no line helps another one. */
+async function reportedLines(t, rule, lines, name = 'src/app.js', options = {}) {
+  const at = (index) => name.replace(/([^/]*)$/, `${String(index).padStart(3, '0')}/$1`);
+  const result = await scanTree(t, Object.fromEntries(lines.map((line, index) => [at(index), `${line}\n`])), options);
+  const found = new Map(byRule(result, rule).map((finding) => [finding.file, finding.severity]));
+  return lines.map((line, index) => [line, found.get(at(index))]).filter(([, severity]) => severity !== undefined);
+}
+
+const allAs = (lines, severity) => lines.map((line) => [line, severity]);
+
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
+const RANDOM = 'u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d';
+const begin = (kind = 'PRIVATE KEY') => ['-----BEGIN', `${kind}-----`].join(' ');
+const end = (kind = 'PRIVATE KEY') => ['-----END', `${kind}-----`].join(' ');
+const block = (body, kind) => `${begin(kind)}${body}${end(kind)}`;
+const ED25519_BODY = 'MC4CAQAwBQYDK2VwBCIEIK7Zp1QmT9xWv4RbYc2LhJn8Us5EoGd3AiFk6NrVtXqP';
+const RSA_BODY = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4M2bS1GB4t7NXp98C3SC6';
+
+test('repo/hardcoded-token leaves tokens clean that are only counted up, repeated or words', async (t) => {
+  assert.deepEqual(await reportedLines(t, TOKEN, [
+    `key = "ghp_1234567890${LETTERS}"`,
+    `key = "ghp_${LETTERS}0123456789"`,
+    `key = "ghp_${'a'.repeat(36)}"`,
+    'key = "ghp_abcdefghijabcdefghijABCDEFGHIJ123456"',
+    'key = "AKIA1234567890ABCDEF"',
+    `key = "sk_live_${LETTERS}"`,
+    `key = "sk-ant-api03-${'a'.repeat(24)}"`,
+    'key = "xoxb-real-token"',
+    'key = "xoxp-not-a-real-token"',
+    'key = "sk-ant-test-key-for-the-unit-tests"',
+  ]), []);
+  const kept = [
+    `key = "ghp_${RANDOM}"`,
+    // One part that is not counted up is enough.
+    `key = "ghp_1234567890${LETTERS.slice(0, 20)}x7Kq2Z"`,
+    `key = "ghp_${'a'.repeat(30)}x7Kq2Z"`,
+    'key = "AKIA1234567890ZQ7RMX"',
+    `key = "sk-ant-api03-${'a'.repeat(12)}Zq7RmXk29TbW"`,
+    'key = "xoxb-real-token-7Kq2ZxW9"',
+    // Three in a row can be chance.
+    'key = "ghp_abc123xyz789def456ghi012jkl345mno678"',
+    // The same characters again and again, but not counted up.
+    `key = "ghp_${'x7Kq2Z'.repeat(6)}"`,
+  ];
+  assert.deepEqual(await reportedLines(t, TOKEN, kept), allAs(kept, 'critical'));
+});
+
+test('repo/hardcoded-token knows the examples that services print themselves, and only those', async (t) => {
+  const examples = [
+    ['gho', '16C7e42F292c6912E7710c838347Ae178B4a'].join('_'),
+    ['xoxb', '17653672481', '19874698323', 'pdFZKVeTuE8sk7oOcBrzbqgy'].join('-'),
+    ['AIza', 'SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe'].join(''),
+  ];
+  const lines = examples.map((token) => `key = "${token}"`);
+  assert.deepEqual(await reportedLines(t, TOKEN, [...lines, block('\nMC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC\n')]), []);
+  const others = lines.map((line) => line.replace(/.(?="$)/, 'Z'));
+  assert.deepEqual(await reportedLines(t, TOKEN, others), allAs(others, 'critical'));
+});
+
+test('repo/hardcoded-token leaves a closed key block clean that holds no key', async (t) => {
+  assert.deepEqual(await reportedLines(t, TOKEN, [
+    block('...'),
+    block('\n...\n', 'RSA PRIVATE KEY'),
+    block(' [ long key omitted ] ', 'RSA PRIVATE KEY'),
+    block('\n    <private key>\n    '),
+    block('\\n<insert-your-private-key-here>\\n'),
+    `"private_key": "${block('\\ntest\\n')}"`,
+    `KEY="${block('\\\\nABCDEF\\\\n')}"`,
+    block('MIGTAg...jy2Xbna', 'EC PRIVATE KEY'),
+    block(`\n${'A'.repeat(64)}\n`),
+    `${block(' [ long key omitted ] ')}\ncommit 9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c`,
+  ], 'docs/keys.md'), []);
+  const kept = [
+    block(`\n${ED25519_BODY}\n`),
+    block(`\n${RSA_BODY}\n`, 'RSA PRIVATE KEY'),
+    block(`\n${RSA_BODY.slice(0, 64)}\n...\n`, 'RSA PRIVATE KEY'),
+    // Short lines of a whole key.
+    block(`\n${ED25519_BODY.replace(/.{8}/g, '$&\n')}\n`),
+    // No end, or the end of something else.
+    `${begin()}\ntest\n`,
+    `${begin()}\ntest\n${end('CERTIFICATE')}`,
+    // The key can come from another place.
+    `const key = "${begin()}\\n" + body + "\\n${end()}";`,
+    `const key = \`${begin()}\\n\${body}\\n${end()}\`;`,
+    `const key = "${block('\\nKEY\\n')}".replace("KEY", "${RSA_BODY}");`,
+  ];
+  assert.deepEqual(await reportedLines(t, TOKEN, kept, 'docs/keys.md'), allAs(kept, 'critical'));
+});
+
+test('repo/hardcoded-token stays critical in every test and under every name', async (t) => {
+  const result = await scanTree(t, {
+    'test/fixtures/fake_key.pem': block(`\n${RSA_BODY}\n`),
+    'tests/api.test.js': `const key = "ghp_${RANDOM}";\n`,
+    'benchmarks/invalid-chain-fixture.pem': block(`\n${ED25519_BODY}\n`),
+    'docs/setup.md': `Set the token to ghp_${RANDOM}.\n`,
+  });
+  assert.deepEqual(byRule(result, TOKEN).map(({ severity, note }) => [severity, note]), Array(4).fill(['critical', undefined]));
+});
+
+test('repo/dangerous-eval leaves declarations and calls without text clean', async (t) => {
+  assert.deepEqual(await reportedLines(t, EVAL, [
+    'declare function eval(): void;',
+    'function eval(code: string): unknown;',
+    'function eval() {}',
+    'async function* eval(code) { yield code; }',
+    'interface Realm { eval(code: string): unknown }',
+    'interface Realm { eval(code?: string, ...rest: unknown[]): unknown }',
+    'class Realm { eval(code) { return run(code); } }',
+    'const realm = { async eval(code, { strict }) { return run(code, strict); } };',
+    'const result = eval();',
+    'const nothing = new Function();',
+  ], 'src/realm.ts'), []);
+  const kept = [
+    'eval(code);',
+    'const a = ok ? eval(code) : other;',
+    'eval(ok ? code : other);',
+    'if (eval(code)) { run(); }',
+    'const f = (code) => eval(code);',
+    'function run(code) { return eval(code); }',
+    'eval(code)\n{ run(); }',
+    'class Realm extends eval(code) { run() {} }',
+    'class Realm extends new Function(code) { run() {} }',
+    'eval("");',
+    'new Function(code);',
+    'new Function("return this")();',
+  ];
+  assert.deepEqual(await reportedLines(t, EVAL, kept), allAs(kept, 'error'));
+  const page = await scanTree(t, { 'index.html': '<script>function eval() {}</script>\n<script>eval(") {") {</script>\n' });
+  assert.deepEqual(byRule(page, EVAL).map(({ line }) => line), [2]);
+});
+
+test('eval and HTML writes in tests, fixtures and benchmarks are warnings that say why', async (t) => {
+  const code = 'expect(eval("typeof Name")).toBe("undefined");\nel.innerHTML = value;\n';
+  const files = ['tests/a.js', 'src/__tests__/a.js', 'pkg/test/fixtures/a.js', 'benches/a.js', 'src/a.test.ts', 'src/a.spec.js', 'src/a_test.js', 'src/a.bench.js'];
+  const lowered = await scanTree(t, Object.fromEntries(files.map((file) => [file, code])));
+  assert.equal(lowered.findings.filter(({ category, ruleId }) => category === 'repo' && ruleId !== 'repo/missing-security-policy').length, files.length * 2);
+  for (const finding of [...byRule(lowered, EVAL), ...byRule(lowered, HTML)]) {
+    assert.equal(finding.severity, 'warning', finding.file);
+    assert.match(finding.note, /test, a fixture or a benchmark/);
+  }
+  const shipped = ['src/a.js', 'examples/a.js', 'docs/a.js', 'src/latest/a.js', 'src/contest.js', 'src/testing/a.js', '.github/test/a.js', 'vendor-test/a.js'];
+  const kept = await scanTree(t, Object.fromEntries(shipped.map((file) => [file, code])));
+  assert.deepEqual([...byRule(kept, EVAL), ...byRule(kept, HTML)].map(({ severity, note }) => [severity, note]), Array(shipped.length * 2).fill(['error', undefined]));
+});
+
+test('a test that runs or writes text from outside stays an error', async (t) => {
+  const kept = [
+    'eval(await load());',
+    'const response = await fetch(url);\nconst text = await response.text();\neval(text);',
+    'fetch(url).then((response) => response.text()).then((text) => eval(text));',
+    "const https = require('https');\nhttps.get(url, (r) => r.on('data', (part) => { eval(part); }));",
+    `const load = () => fetch(url);\n${'step();\n'.repeat(600)}run(load(), (text) => eval(text));\nconst text = load();`,
+    `const source = readFileSync(path.join(artifactDir, 'out.js'), 'utf8');\n${'step();\n'.repeat(600)}new Function(source)();`,
+    `const source = fs.readFileSync(file);\nconst code = String(source);\n${'step();\n'.repeat(600)}eval(code);`,
+    // The file reads from outside, and nobody can say what the parameter or the import holds.
+    `import { source } from './source.js';\nfetch(url);\n${'step();\n'.repeat(600)}eval(source);`,
+    `get(url, (text) => eval(text));\n${'step();\n'.repeat(600)}function get(url, done) { https.get(url, done); }`,
+    'const text = "a";\nfetch(url).then(read, (text) => eval(text));',
+    'let text = "";\nhttps.get(url, (r) => { r.on("data", (part) => { text += part; }); });\nrun(() => eval(text));',
+    'const load = async () => compile("a");\nconst code = await load();\neval(code);',
+    'eval(process.env.CODE);',
+    'eval(location.hash.slice(1));',
+    'const code = new URLSearchParams(query).get("code");\neval(code);',
+  ];
+  assert.deepEqual(await reportedLines(t, EVAL, kept, 'tests/app.test.js'), allAs(kept, 'error'));
+  const writes = ['fetch(url).then((r) => r.text()).then((html) => { el.innerHTML = html; });', '$.get(url, (html) => { document.write(html); });', 'request("/x", (props) => <p dangerouslySetInnerHTML={{ __html: props.html }} />);'];
+  assert.deepEqual(await reportedLines(t, HTML, writes, 'tests/app.test.jsx'), allAs(writes, 'error'));
+  const lowered = [
+    'eval(code);',
+    // Fixed text is not from outside, whatever else the test does.
+    'await fetch(url);\neval("run()");',
+    // Neither is a value that goes back to it.
+    'await fetch(url);\nconst part = "a";\nconst code = part + 1;\neval(code);',
+    // A test that only waits for its own steps reads nothing.
+    'await prepare();\nrun((code) => eval(code));',
+  ];
+  assert.deepEqual(await reportedLines(t, EVAL, lowered, 'tests/app.test.js'), allAs(lowered, 'warning'));
+});
+
+test('lowerTestFindings turns the lower severity off, and a severity in the rules comes before it', async (t) => {
+  const line = ['eval(code);'];
+  const severity = async (config) => (await reportedLines(t, EVAL, line, 'tests/a.js', { config }))[0]?.[1];
+  assert.equal(await severity({}), 'warning');
+  assert.equal(await severity({ lowerTestFindings: true }), 'warning');
+  assert.equal(await severity({ lowerTestFindings: false }), 'error');
+  assert.equal(await severity({ rules: { [EVAL]: 'critical' } }), 'critical');
+  assert.equal(await severity({ rules: { [EVAL]: 'error' } }), 'error');
+  assert.equal(validateConfig({}).config.lowerTestFindings, true);
+  assert.equal(validateConfig({ lowerTestFindings: false }).config.lowerTestFindings, false);
+  assert.throws(() => validateConfig({ lowerTestFindings: 'no' }), ConfigError);
+});
+
+test('--fail-on compares the severity in the report, and the text report shows and counts it', async (t) => {
+  const root = await makeTree(t, { 'SECURITY.md': '# Security\n', 'tests/a.js': 'eval(code);\n' });
+  const cli = async (...argv) => {
+    const stdout = captureStream();
+    const code = await run(['scan', '.', ...argv], { stdout, stderr: captureStream(), cwd: root });
+    return { code, text: stdout.text() };
+  };
+  const plain = await cli();
+  assert.equal(plain.code, 1);
+  assert.match(plain.text, /repo\/dangerous-eval/);
+  assert.match(plain.text, /note: By its path this file is a test/);
+  assert.match(plain.text, /1 finding \(1 warning\)/);
+  assert.equal((await cli('--fail-on', 'warning')).code, 1);
+  assert.equal((await cli('--fail-on', 'error')).code, 0);
+});
+
+test('a baseline and the fingerprints from before still know a finding with a lower severity', async (t) => {
+  const tree = { 'tests/a.js': 'eval(code);\nel.innerHTML = value;\n' };
+  const before = await scanTree(t, tree, { config: { lowerTestFindings: false } });
+  const now = await scanTree(t, tree);
+  const hashes = (result) => toSarif(result).runs[0].results.map((entry) => [entry.ruleId, entry.partialFingerprints]);
+  assert.deepEqual(hashes(now), hashes(before));
+  assert.notDeepEqual(now.summary.bySeverity, before.summary.bySeverity);
+  const root = await makeTree(t, { 'old.json': formatBaseline(before.findings), 'now.json': formatBaseline(now.findings) });
+  assert.deepEqual({ ...applyBaseline(now, await loadBaseline(`${root}/old.json`)).baseline }, { known: 3, new: 0, stale: [] });
+  // Who accepted a call in a test has not accepted it with the full severity.
+  assert.equal(applyBaseline(before, await loadBaseline(`${root}/now.json`)).baseline.new, 2);
+  assert.match(formatTerminal(now), /3 findings \(3 warning\)/);
+});
+
+test('isTestFile goes by whole names of folders and by the end of file names', () => {
+  for (const file of ['test/a.js', 'Tests/a.js', 'a/__tests__/b.js', 'a/testdata/b.js', 'a/test-data/b', 'spec/a.rb', 'e2e/a.ts', 'e2e-tests/x/a.js', 'integration-tests/a.js', 'a/fixtures/b/c.js', 'bench/a.js', 'benchmarks/a.js', 'a.test.mjs', 'a-spec.ts', 'test_a.py', 'a_test.go']) assert.equal(isTestFile(file), true, file);
+  for (const file of ['a.js', 'test', 'latest/a.js', 'attest/a.js', 'contests/a.js', 'testing/a.js', 'test-utils/a.js', 'examples/a.js', 'docs/a.js', 'mocks/a.js', 'spectest.js', 'test.js', 'a.test/b.js', '.github/test/a.js', '.github/scripts/a.test.js']) assert.equal(isTestFile(file), false, file);
+});
+
+test('repo/dangerous-html-sink leaves numbers and fixed text on both sides of a condition clean', async (t) => {
+  assert.deepEqual(await reportedLines(t, HTML, [
+    'label.innerHTML = time.toFixed(2);',
+    'label.innerHTML = linkedAnimation.duration().toFixed(2);',
+    'label.innerHTML = (a / b).toFixed(1) + "%";',
+    'label.innerHTML = `${(done / all * 100).toFixed(0)}%`;',
+    'label.innerHTML = Math.round(value) + " px";',
+    'label.innerHTML = Number(input.value);',
+    'label.innerHTML = parseInt(input.value, 10);',
+    'label.innerHTML = 0;',
+    'label.innerHTML = undefined;',
+    'button.innerHTML = open ? "Close" : "Open";',
+    'button.innerHTML = state?.open ?? fallback ? "<b>Close</b>" : null;',
+    'button.innerHTML = a ? "x" : b ? "y" : n.toFixed(1);',
+    'button.innerHTML = isOpen(node, { deep: true })\n  ? "Close"\n  : "Open";',
+  ]), []);
+  const kept = [
+    'label.innerHTML = time;',
+    'label.innerHTML = name + time.toFixed(2);',
+    'label.innerHTML = time.toFixed(2) + unit;',
+    'label.innerHTML = time.toFixed(2) || name;',
+    'label.innerHTML = time.toFixed;',
+    'label.innerHTML = time.toFixed(2).replace("0", name);',
+    'label.innerHTML = `${time.toFixed(2)} ${unit}`;',
+    'label.innerHTML = `${slider.value}s`;',
+    'label.innerHTML = items.length;',
+    'label.innerHTML = Numbers(value);',
+    'label.innerHTML = Number(value).label;',
+    'label.innerHTML = my.Number(value);',
+    'button.innerHTML = open ? "Close" : name;',
+    'button.innerHTML = open ? name : "Open";',
+    'button.innerHTML = open ? "Close" : "Open" + name;',
+    'button.innerHTML = open ? "Close" : other ? name : "Open";',
+    'button.innerHTML = (open ? "Close" : name);',
+    'button.innerHTML = value\nopen ? "a" : "b";',
+    'function* f() { button.innerHTML = yield open ? "a" : "b"; }',
+    'button.innerHTML = name || (open ? "a" : "b");',
+    'button.innerHTML = source.innerHTML;',
+  ];
+  assert.deepEqual(await reportedLines(t, HTML, kept), allAs(kept, 'error'));
+});
+
+test('repo/dangerous-html-sink leaves document.write with fixed text clean', async (t) => {
+  assert.deepEqual(await reportedLines(t, HTML, [
+    'document.write("");',
+    'document.write();',
+    "document.write('<script src=\"jquery.js\"><\\/script>');",
+    'window.jQuery || document.write("<p>" + "a" + "</p>")',
+    'document.writeln("a", `b`);',
+    'document.write(wide ? "<table>" : "<ul>");',
+  ]), []);
+  const kept = [
+    'document.write(html);',
+    'document.write("<p>", name);',
+    'document.write("<script src=\'" + base + "/a.js\'></script>");',
+    'document.write("a").concat(b), document.write(`<p>${name}</p>`);',
+    'document.write(...parts);',
+    'document.write("a"',
+  ];
+  assert.deepEqual(await reportedLines(t, HTML, kept), allAs(kept, 'error'));
+  const page = await scanTree(t, { 'index.html': '<script>document.write("<b>1</b>")</script>\n<script>document.write(name)</script>\n' });
+  assert.deepEqual(byRule(page, HTML).map(({ line }) => line), [2]);
+});
+
+test('repo/dangerous-html-sink leaves fixed React HTML, types and assertions clean', async (t) => {
+  assert.deepEqual(await reportedLines(t, HTML, [
+    'const a = <style dangerouslySetInnerHTML={{ __html: "body { margin: 0 }" }} />;',
+    'const a = <style dangerouslySetInnerHTML={{\n  __html: `body {\n margin: 0 }`,\n}} />;',
+    "const a = h('style', { dangerouslySetInnerHTML: { __html: 'a' + 'b' } });",
+    "const a = h('style', { id: 'x', dangerouslySetInnerHTML: { \"__html\": '' } });",
+    'const a = <p dangerouslySetInnerHTML={undefined} />;',
+    'const a = h("p", { dangerouslySetInnerHTML: null });',
+    'interface Props { dangerouslySetInnerHTML?: { __html: string } }',
+    'expect(head.props.dangerouslySetInnerHTML.__html).toContain("a");',
+    'expect(head.props.dangerouslySetInnerHTML).toBeUndefined();',
+    'assert.equal(head.props.dangerouslySetInnerHTML.__html, "a");',
+  ], 'src/a.tsx'), []);
+  const kept = [
+    'const a = <p dangerouslySetInnerHTML={{ __html: html }} />;',
+    'const a = <p dangerouslySetInnerHTML={{ __html: "a" + html }} />;',
+    'const a = <p dangerouslySetInnerHTML={{ __html: `<b>${html}</b>` }} />;',
+    'const a = <p dangerouslySetInnerHTML={{ __html: "a", ...rest }} />;',
+    'const a = <p dangerouslySetInnerHTML={{ __html: "a", __html: html }} />;',
+    'const a = <p dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />;',
+    'const a = <p dangerouslySetInnerHTML={html ? { __html: html } : undefined} />;',
+    'const a = <p dangerouslySetInnerHTML={makeHtml("a")} />;',
+    'const a = { dangerouslySetInnerHTML: { __html: css`a` } };',
+    'const a = { dangerouslySetInnerHTML };',
+    // The colon of a condition starts no value.
+    'send(ok ? props.dangerouslySetInnerHTML : "", 1);',
+    'send({ html: ok ? dangerouslySetInnerHTML : "" });',
+    'expect(render(props.dangerouslySetInnerHTML)).toBe("a");',
+    'expected(props.dangerouslySetInnerHTML.__html);',
+    'page.expect(props.dangerouslySetInnerHTML.__html);',
+  ];
+  assert.deepEqual(await reportedLines(t, HTML, kept, 'src/a.tsx'), allAs(kept, 'error'));
+});
+
+test('repo/child-process-injection leaves a tool with an argument list clean, and no shell', async (t) => {
+  const file = (line) => `const exec = require('@actions/exec'); // or child_process\nconst cp = require('child_process');\n${line}`;
+  assert.deepEqual(await reportedLines(t, CHILD, [
+    "exec.exec('7z', ['x', download, '-bd', `-o${folder}`], { silent: true });",
+    'exec.exec("git", ["tag", "v" + version]);',
+  ].map(file)), []);
+  const kept = [
+    "exec.exec(`7z ${name}`, ['x', `-o${folder}`]);",
+    "exec.exec(tool, ['x', `-o${folder}`]);",
+    "exec.exec('bash', ['-c', `ls ${folder}`]);",
+    "exec.exec('/bin/sh', [`${script}.sh`]);",
+    "exec.exec('powershell.exe', ['-Command', `ls ${folder}`]);",
+    "exec.exec('docker', ['run', image, 'sh', '-c', `ls ${folder}`]);",
+    "exec.exec('git', ['-c', `core.sshCommand=${command}`]);",
+    "exec.exec('tool', [`-o${folder}`], { shell: true });",
+    'cp.exec(`ls ${folder}`, [], done);',
+    'cp.execSync("ls " + folder);',
+  ].map(file);
+  assert.deepEqual(await reportedLines(t, CHILD, kept), allAs(kept, 'error'));
+});
+
+test('repo/committed-dotenv leaves a file with only harmless settings clean', async (t) => {
+  assert.deepEqual(await reportedLines(t, DOTENV, [
+    'PORT=3000\nNODE_ENV=production\nPUBLIC_URL=https://example.com',
+    'N8N_LOG_LEVEL=debug\nTIMEOUT=30s\nWP_VERSION=v5.9.2 # the oldest one',
+    'IMAGE_NAME=web\nTAG="${BUILD_TAG:-latest}"\nIMAGE=example:${TAG}',
+    'GREETING="Hello World"\nHELLO=\u60a8\u597d\nREGION=eu-central-1',
+    'DB_HOST=db.internal\nDB_URL=postgres://db:5432/app\nDATA_DIR=/var/lib/app',
+    'PORT=3000\nAPI_KEY=\nAPI_TOKEN=your-token-here\nSECRET=<your secret>',
+    `PORT=3000\nGITHUB_TOKEN=ghp_1234567890${LETTERS}`,
+    '# The port of the server, see https://example.com/a?b=c\nPORT=3000',
+  ], '.env'), []);
+  const kept = [
+    'PORT=3000\nDB_PASSWORD=postgres',
+    'PORT=3000\nDB_PASS=hunter',
+    'NEXTAUTH_SECRET=changed',
+    'MINIO_ACCESS_KEY=minioadmin',
+    'WALLET_MNEMONIC="word word word word"',
+    'DATABASE_URL=postgres://app:hunter@db/app',
+    'DATABASE_URL=postgres://postgres@db.example/app',
+    'CALLBACK=https://example.com/?code=abc',
+    'VALUE=9f8e7d6c5b4a39281706f5e4d3c2b1a0',
+    'VALUE=u8jzPde0IgxLd6Gn',
+    'VALUE=a1b2-c3d4-e5f6',
+    'PROJECT=5gzgyn6j',
+    'VALUE=Winter2024!',
+    'PROJECT=3f2b8c1d-9e4a-4b7c-8d6f-1a2b3c4d5e6f',
+    'ACCOUNT=123456789012',
+    'IMAGE=${NAME:-u8jzPde0IgxLd6GncfBAepfJ}',
+    `PORT=3000\nVALUE=ghp_${RANDOM}`,
+    // The rest of the file has to be readable and harmless too.
+    'PORT=3000\n# DB_PASSWORD=hunter',
+    'PORT=3000\nmy.api.key=u8jzPde0',
+    'PORT=3000\nJSON={"a": "b"}',
+  ];
+  assert.deepEqual(await reportedLines(t, DOTENV, kept, '.env'), allAs(kept, 'warning'));
+  const result = await scanTree(t, { '.env': 'PORT=3000\nNAME=web\nDB_PASSWORD=hunter\n', 'b.env': '# A=1\nPORT=3000\n#DB_PASSWORD=hunter\n' });
+  assert.deepEqual(byRule(result, DOTENV).map(({ file, line }) => [file, line]), [['.env', 3], ['b.env', 2]]);
+});
+
+test('the checks for harmless code stay fast on hostile files', async (t) => {
+  const fill = (unit, size = 400_000) => unit.repeat(Math.ceil(size / unit.length));
+  const files = {
+    'src/conditions.js': fill('a.innerHTML = b ? "c" : '),
+    'src/numbers.js': fill('a.innerHTML = b.c(').concat(fill('a.innerHTML = (((')),
+    'src/templates.js': fill('a.innerHTML = `${b.toFixed(1)}'),
+    'src/writes.js': fill('document.write("a", '),
+    'src/props.js': fill('{ dangerouslySetInnerHTML: { __html: "a" + '),
+    'src/declared.js': fill('eval(a, {'),
+    'tests/names.js': `${fill('a = b, b = a, ')}${fill('eval(a + b), ')}`,
+    'tests/many.js': fill('c = fetch; a.innerHTML = b + c;\n'),
+    'tests/open.js': `fetch(a);\n${fill('a = (b = [eval(a), ')}`,
+    'tests/waits.js': `await a;\n${fill('function a(b) { c = d; } eval(c); ')}`,
+    'tests/different.js': `fetch(a);\n${Array.from({ length: 20_000 }, (_, index) => `v${index} = v${index + 1}; eval(v${index});`).join('\n')}`,
+    'docs/keys.md': fill(`${block('...')} ${begin()} `),
+    'docs/open.md': `${fill(`${begin()}\n`)}${fill('ab1+', 100_000)}`,
+    '.env': `${fill('A=${B:-')}\n${fill('C=a-')}\n`,
+  };
+  for (const [name, text] of Object.entries(files)) {
+    const start = process.cpuUsage();
+    await scanTree(t, { [name]: text });
+    const { user } = process.cpuUsage(start);
+    assert.ok(user / 1000 < 10_000, `${name}: ${Math.round(user / 1000)} ms`);
+  }
+});

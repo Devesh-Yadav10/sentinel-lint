@@ -19,6 +19,7 @@ commas are accepted.
   "trustedNonRootImages": ["images.example.com/team/"],
   "trustedArtifactOnlyScratchStages": ["artifacts"],
   "trustedActionsLockEnforcement": false,
+  "lowerTestFindings": true,
   "maxFileSize": 1048576,
   "maxFiles": 100000
 }
@@ -51,6 +52,38 @@ requires file-transfer-only content with a cross-stage copy proven through a
 numeric stage index. Named stage references are not proof because a Docker
 named build context can override them. Setting a rule
 itself to `off` remains the broad opt out.
+
+## Findings in tests
+
+A compiler test calls `eval` on purpose. So `repo/dangerous-eval` and
+`repo/dangerous-html-sink` report a call in a test, a fixture or a benchmark as a
+warning, not as an error. Such a finding is still in every report, is counted, and
+has a note that says why. No other rule looks at this, and tokens stay critical
+everywhere.
+
+A file counts as one of them by its path below the scan root, in small or capital letters:
+
+| What | Names |
+| ---- | ----- |
+| Folder, at any depth | `test`, `tests`, `unit-tests`, `integration-tests`, `e2e-tests`, `e2e`, `spec`, `specs`, `testdata`, `testcases`, `testsuite`, `fixture`, `fixtures`, `bench`, `benches`, `benchmark`, `benchmarks`, and `__tests__`, `__specs__`, `__fixtures__`, `__mocks__`, `__snapshots__`, `__benchmarks__` |
+| File | `test_*`, and names that end in `.test`, `.tests`, `.spec`, `.specs`, `.bench` or `.benchmark` before the extension, also with `-` or `_` in place of the first dot |
+
+A `-` or `_` may stand between the words, as in `test-data`, and the last letter `s` may be
+missing. Examples, documentation and everything below `.github` do not count.
+
+The finding stays an error when the value may come from outside of the repository. That
+is so when it is waited for with `await`, and when the file reads the network, another
+file, a build artifact, another program, the environment or the address or storage of the
+page at any place, and the value cannot be traced back to text in the same file. Only this one
+file is looked at, so a value that a helper in another file has loaded is not noticed.
+
+`--fail-on` compares the severity in the report. With the default, `warning`, such a
+finding fails a build like before. With `--fail-on error` it does not.
+
+A name proves nothing about a file. To report tests like all other code, set
+`"lowerTestFindings": false`. For one rule, give it a severity in `rules`, as in
+`"repo/dangerous-eval": "error"`, which then goes for all of its findings. A baseline
+that has a finding with the higher severity also knows it with the lower one.
 
 ## Failing a build
 
