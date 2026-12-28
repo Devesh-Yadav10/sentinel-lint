@@ -467,6 +467,7 @@ test('repo/dangerous-html-sink leaves fixed React HTML, types and assertions cle
     'const a = <style dangerouslySetInnerHTML={{ __html: "body { margin: 0 }" }} />;',
     'const a = <style dangerouslySetInnerHTML={{\n  __html: `body {\n margin: 0 }`,\n}} />;',
     "const a = h('style', { dangerouslySetInnerHTML: { __html: 'a' + 'b' } });",
+    'const a = h("style", {\n' + ' '.repeat(92) + 'dangerouslySetInnerHTML:\n' + ' '.repeat(96) + '{\n' + ' '.repeat(100) + '__html: "body { margin: 0 }",\n' + ' '.repeat(96) + '},\n' + ' '.repeat(88) + '});',
     "const a = h('style', { id: 'x', dangerouslySetInnerHTML: { \"__html\": '' } });",
     'const a = <p dangerouslySetInnerHTML={undefined} />;',
     'const a = h("p", { dangerouslySetInnerHTML: null });',

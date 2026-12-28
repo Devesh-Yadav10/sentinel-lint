@@ -377,7 +377,7 @@ const EXPRESSION_CONTINUATION = /(?:[.([`?=!<>+*/%&|^:-]|(?:in|instanceof|as|sat
 const NUMBER_FUNCTION_RE = /(?:Math\.(?!constructor)\w+|(?:Number\.)?parse(?:Int|Float)|Number)(?=\()/y;
 const NUMBER_METHODS = new Set(['toFixed', 'toPrecision', 'toExponential']);
 const CALLED_NAME_RE = /[A-Za-z_$][\w$]*/y;
-const MEMBER_RE = /\s{0,100}(?:\?\.|\.)\s{0,100}([A-Za-z_$][\w$]*)/y;
+const MEMBER_RE = /\s{0,128}(?:\?\.|\.)\s{0,128}([A-Za-z_$][\w$]*)/y;
 const FIXED_WORD_RE = /(?:undefined|true|false|NaN|Infinity|\d[\w.]*)(?![\w$])/y;
 const MAX_MEMBERS = 20;
 
@@ -701,7 +701,7 @@ function inScriptRanges(ranges, start) {
 }
 
 // "dangerouslySetInnerHTML={{ __html:", the same as a property, and the property alone.
-const HTML_PROP_RE = /\s{0,100}(?:=\s{0,100}\{|:)\s{0,100}(?:(\{)\s{0,100}(?:__html|"__html"|'__html')\s{0,100}:)?/y;
+const HTML_PROP_RE = /\s{0,128}(?:=\s{0,128}\{|:)\s{0,128}(?:(\{)\s{0,128}(?:__html|"__html"|'__html')\s{0,128}:)?/y;
 
 /** True when the React property between `start` and `end` is a type, or gets fixed HTML or nothing. */
 function isFixedHtmlProp(text, start, end, getCode, isFixedName) {
