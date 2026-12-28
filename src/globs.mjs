@@ -106,7 +106,7 @@ function matchesNormalized(normalized, pattern) {
   let glob = cache.get(pattern);
   if (glob === undefined) {
     const regexp = globToRegExp(pattern);
-    glob = { regexp, ending: /[^*?{}[\]/\\]*$/.exec(pattern)[0] };
+    glob = { regexp, ending: pattern.split(/[*?{}[\]/\\]/).at(-1) };
     cache.set(pattern, glob);
   }
   return normalized.endsWith(glob.ending) && glob.regexp.test(normalized);
