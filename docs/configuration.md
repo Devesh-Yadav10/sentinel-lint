@@ -56,8 +56,8 @@ itself to `off` remains the broad opt out.
 ## Findings in tests
 
 A compiler test calls `eval` on purpose. So `repo/dangerous-eval` and
-`repo/dangerous-html-sink` report a call in a test, a fixture or a benchmark as a
-warning, not as an error. Such a finding is still in every report, is counted, and
+`repo/dangerous-html-sink` report a call as a warning, not as an error, when it is in a
+test, a fixture or a benchmark and that file writes the whole value itself. Such a finding is still in every report, is counted, and
 has a note that says why. No other rule looks at this, and tokens stay critical
 everywhere.
 
@@ -71,14 +71,19 @@ A file counts as one of them by its path below the scan root, in small or capita
 A `-` or `_` may stand between the words, as in `test-data`, and the last letter `s` may be
 missing. Examples, documentation and everything below `.github` do not count.
 
-The finding stays an error when the value may come from outside of the repository. That
-is so when it is waited for with `await`, and when the file reads the network, another
-file, a build artifact, another program, the environment or the address or storage of the
-page at any place, and the value cannot be traced back to text in the same file. Only this one
-file is looked at, so a value that a helper in another file has loaded is not noticed.
+A value is written in the file when it is only text and numbers, as in
+`eval("1 + 1")`, or a `const` or `let` that never gets anything else in this file, as in
+`const code = "1 + 1"; eval(code)`. Such pieces may be joined with `+`, in a template or in
+a condition. Everything else stays an error: what comes from the network, a file, an
+artifact or a message, and also every parameter, import, `var`, list, object, property and
+result of a call, because nobody can say from this one file what they hold. In `.html`,
+`.vue` and `.svelte` files only text in the call itself counts.
 
-`--fail-on` compares the severity in the report. With the default, `warning`, such a
-finding fails a build like before. With `--fail-on error` it does not.
+`--fail-on` compares the severity in the report. On the command line the default is
+`warning`, so such a finding fails a build like before. With `--fail-on error` it does not.
+**In the GitHub Action the default is `fail-on: high`, which means `error`, so there these
+findings no longer fail the build.** Set `fail-on: medium` or `"lowerTestFindings": false`
+to change that.
 
 A name proves nothing about a file. To report tests like all other code, set
 `"lowerTestFindings": false`. For one rule, give it a severity in `rules`, as in

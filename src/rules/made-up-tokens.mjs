@@ -11,7 +11,7 @@ const PUBLISHED_EXAMPLES = new Set([
   ['xoxb', '17653672481', '19874698323', 'pdFZKVeTuE8sk7oOcBrzbqgy'].join('-'),
   // https://cloud.google.com/docs/authentication/api-keys
   ['AIza', 'SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe'].join(''),
-  // https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html
+  // https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html
   ['AKIA', 'IOSFODNN7EXAMPLE'].join(''),
   // The Ed25519 key of https://www.rfc-editor.org/rfc/rfc8410#section-10.3
   'MC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC',

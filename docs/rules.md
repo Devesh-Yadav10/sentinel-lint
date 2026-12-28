@@ -1667,8 +1667,8 @@ A function or method that is only declared with the name `eval`, and `eval()` or
 `new Function()` without an argument, run no text and are not reported. A call with
 fixed text, as in `new Function("return this")`, is.
 
-In tests, fixtures and benchmarks the finding is a warning, see
-[Findings in tests](configuration.md#findings-in-tests).
+In a test, a fixture or a benchmark that writes the whole text itself, the finding is a
+warning, see [Findings in tests](configuration.md#findings-in-tests).
 
 ## repo/dangerous-html-sink
 
@@ -1702,8 +1702,8 @@ optional property of a type, `dangerouslySetInnerHTML?:`, is ignored as well. Ev
 other use is reported. Use `textContent`, an escaping template engine or a
 maintained sanitizer.
 
-In tests, fixtures and benchmarks the finding is a warning, see
-[Findings in tests](configuration.md#findings-in-tests).
+In a test, a fixture or a benchmark that writes the whole value itself, the finding is a
+warning, see [Findings in tests](configuration.md#findings-in-tests).
 
 ## repo/child-process-injection
 
@@ -1716,10 +1716,12 @@ Flags `exec` and `execSync` calls whose first argument is a template literal
 with interpolation or a concatenation. Use `execFile` or `spawn` with an
 argument array so no shell parses the data.
 
-A call with a fixed tool and a list of arguments, as in
-`exec.exec('7z', ['x', file])` of `@actions/exec`, is not the `exec` of
-`child_process` and starts no shell. It is not reported, unless the tool or an
-argument is a shell or an argument such as `-c` hands on a command.
+A call with a tool and a list of arguments, as in `exec.exec('7z', ['x', file])` of
+`@actions/exec`, is not the `exec` of `child_process` and starts no shell. It is not
+reported when the tool is one of `7z`, `unzip`, `gzip`, `gunzip`, `cp`, `mv`, `mkdir`,
+`touch`, `chmod`, `cat` and `echo`, which start no other program, and the options are
+written in the call and do not name `shell`. Every other tool is still reported, because
+many run code from an argument, as `node -p`, `awk`, `find -exec` and `git -c` do.
 
 `exec` on a regular expression runs no command, so `/^a/.exec(text + x)` is not
 reported. That is also true for a `const` that holds a regular expression, when
@@ -1754,10 +1756,12 @@ Flags dotenv files with a value that may be a secret. Not every such value is a
 credential, so the rule reports a warning.
 
 A file with only placeholders and harmless settings is not reported. A setting is
-harmless when its name does not speak of a secret, as `KEY`, `TOKEN`, `PASS` or `AUTH`
-do, and its value is a short text of words, versions, numbers, paths or addresses, as
-in `PORT=3000`, `LOG_LEVEL=debug` or `DB_URL=postgres://db:5432/app`. An address with
-a login or a query, a random looking value and a long number are not harmless. When a
+harmless when its name does not speak of a secret, as `KEY`, `TOKEN`, `PASS`, `PSK` or
+`WALLET` do, and its value is a short text of words, versions, numbers, paths or
+addresses, as in `PORT=3000`, `LOG_LEVEL=debug` or `DB_URL=postgres://db:5432/app`. An
+address with a login or a query, a random looking value, a long number and four or more
+words in a row are not harmless. A simple password under a name that says nothing about
+it, as in `COLOR=hunter`, cannot be told from a setting. When a
 line cannot be read, or a comment holds a value that may be a secret, the file is
 reported at its first setting.
 

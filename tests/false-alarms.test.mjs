@@ -148,16 +148,24 @@ test('repo/dangerous-eval leaves declarations and calls without text clean', asy
   assert.deepEqual(await reportedLines(t, EVAL, kept), allAs(kept, 'error'));
   const page = await scanTree(t, { 'index.html': '<script>function eval() {}</script>\n<script>eval(") {") {</script>\n' });
   assert.deepEqual(byRule(page, EVAL).map(({ line }) => line), [2]);
+  // The comments of a page are not blank for this rule, so no word before a call can clear it.
+  const comments = [
+    '<script>\n// Call the helper function\neval(location.hash.slice(1));\n</script>',
+    '<script>\n// Call the helper function\nnew Function(location.hash)();\n</script>',
+    '<script>\n/* function */ eval(location.hash);\n</script>',
+    '<p>What does this function</p><script>const a = "function"\neval(name);</script>',
+  ];
+  for (const name of ['a.html', 'a.htm', 'a.vue', 'a.svelte']) assert.deepEqual(await reportedLines(t, EVAL, comments, name), allAs(comments, 'error'), name);
 });
 
-test('eval and HTML writes in tests, fixtures and benchmarks are warnings that say why', async (t) => {
-  const code = 'expect(eval("typeof Name")).toBe("undefined");\nel.innerHTML = value;\n';
+test('eval and HTML writes of text in a test, a fixture or a benchmark are warnings that say why', async (t) => {
+  const code = 'expect(eval("typeof Name")).toBe("undefined");\nconst value = "<b>a</b>";\nel.innerHTML = value;\n';
   const files = ['tests/a.js', 'src/__tests__/a.js', 'pkg/test/fixtures/a.js', 'benches/a.js', 'src/a.test.ts', 'src/a.spec.js', 'src/a_test.js', 'src/a.bench.js'];
   const lowered = await scanTree(t, Object.fromEntries(files.map((file) => [file, code])));
   assert.equal(lowered.findings.filter(({ category, ruleId }) => category === 'repo' && ruleId !== 'repo/missing-security-policy').length, files.length * 2);
   for (const finding of [...byRule(lowered, EVAL), ...byRule(lowered, HTML)]) {
     assert.equal(finding.severity, 'warning', finding.file);
-    assert.match(finding.note, /test, a fixture or a benchmark/);
+    assert.match(finding.note, /test, a fixture or a benchmark, and the value is written in it/);
   }
   const shipped = ['src/a.js', 'examples/a.js', 'docs/a.js', 'src/latest/a.js', 'src/contest.js', 'src/testing/a.js', '.github/test/a.js', 'vendor-test/a.js'];
   const kept = await scanTree(t, Object.fromEntries(shipped.map((file) => [file, code])));
@@ -170,36 +178,103 @@ test('a test that runs or writes text from outside stays an error', async (t) =>
     'const response = await fetch(url);\nconst text = await response.text();\neval(text);',
     'fetch(url).then((response) => response.text()).then((text) => eval(text));',
     "const https = require('https');\nhttps.get(url, (r) => r.on('data', (part) => { eval(part); }));",
-    `const load = () => fetch(url);\n${'step();\n'.repeat(600)}run(load(), (text) => eval(text));\nconst text = load();`,
-    `const source = readFileSync(path.join(artifactDir, 'out.js'), 'utf8');\n${'step();\n'.repeat(600)}new Function(source)();`,
-    `const source = fs.readFileSync(file);\nconst code = String(source);\n${'step();\n'.repeat(600)}eval(code);`,
-    // The file reads from outside, and nobody can say what the parameter or the import holds.
-    `import { source } from './source.js';\nfetch(url);\n${'step();\n'.repeat(600)}eval(source);`,
-    `get(url, (text) => eval(text));\n${'step();\n'.repeat(600)}function get(url, done) { https.get(url, done); }`,
-    'const text = "a";\nfetch(url).then(read, (text) => eval(text));',
+    "const source = readFileSync(path.join(artifactDir, 'out.js'), 'utf8');\nnew Function(source)();",
+    "const source = fs.readFileSync(file);\nconst code = String(source);\neval(code);",
     'let text = "";\nhttps.get(url, (r) => { r.on("data", (part) => { text += part; }); });\nrun(() => eval(text));',
-    'const load = async () => compile("a");\nconst code = await load();\neval(code);',
     'eval(process.env.CODE);',
     'eval(location.hash.slice(1));',
     'const code = new URLSearchParams(query).get("code");\neval(code);',
+    // Lists and objects can get their text in many ways, so they are never fixed.
+    'const scripts = [];\nscripts.push(await res.text());\neval(scripts.join("\\n"));',
+    'const chunks = [];\nres.on("data", (c) => chunks.push(c));\nres.on("end", () => eval(chunks.join("")));',
+    'const data = {};\ndata.code = await (await fetch(u)).text();\neval(data.code);',
+    'fetch(u).then((r) => r.text()).then((t) => { this.src = t; });\nrun(() => eval(this.src));',
+    'fetch(u).then((r) => r.text()).then((t) => { window.code = t; });\nrun(() => eval(window.code));',
+    'xhr.onload = function () { eval(this.response); };',
+    'const parts = ["a"];\nparts[0] = t;\neval(parts[0]);',
+    'const cfg = {};\nObject.assign(cfg, j);\neval(cfg.code);',
+    'const files = [];\nfiles.push(fs.readFileSync("dist/bundle.js", "utf8"));\neval(files[0]);',
+    'let code;\n({ code } = await loadRemote());\neval(code);',
+    'let code = "";\n({ code } = await loadRemote());\neval(code);',
+    'eval(window.name);',
+    'eval(require("../dist/out.json").code);',
+    'reader.onload = () => eval(reader.result);',
+    'onmessage = ({ data }) => { eval(data); };',
   ];
   assert.deepEqual(await reportedLines(t, EVAL, kept, 'tests/app.test.js'), allAs(kept, 'error'));
-  const writes = ['fetch(url).then((r) => r.text()).then((html) => { el.innerHTML = html; });', '$.get(url, (html) => { document.write(html); });', 'request("/x", (props) => <p dangerouslySetInnerHTML={{ __html: props.html }} />);'];
+  const writes = [
+    'fetch(url).then((r) => r.text()).then((html) => { el.innerHTML = html; });',
+    '$.get(url, (html) => { document.write(html); });',
+    'request("/x", (props) => <p dangerouslySetInnerHTML={{ __html: props.html }} />);',
+    'xhr.onload = function () { el.innerHTML = this.response; };',
+    'const html = "<p>";\nel.innerHTML = html + await load();',
+    'const Page = ({ html }) => <p dangerouslySetInnerHTML={{ __html: html }} />;',
+  ];
   assert.deepEqual(await reportedLines(t, HTML, writes, 'tests/app.test.jsx'), allAs(writes, 'error'));
+});
+
+test('only a name that never holds anything but text from the test lowers a finding', async (t) => {
   const lowered = [
-    'eval(code);',
-    // Fixed text is not from outside, whatever else the test does.
     'await fetch(url);\neval("run()");',
-    // Neither is a value that goes back to it.
-    'await fetch(url);\nconst part = "a";\nconst code = part + 1;\neval(code);',
-    // A test that only waits for its own steps reads nothing.
-    'await prepare();\nrun((code) => eval(code));',
+    'new Function("a", "b", "return a + b");',
+    'const code = "a";\neval(code);',
+    'const part = "a";\nconst code = part + 1;\nrun(() => { eval("(" + code + ")"); });',
+    'const name = "a";\neval(`${name} = 1`);',
+    'let code = "a";\ncode += "b";\ncode = wide ? "c" : `d`;\neval(code);',
+    'run(() => { const code = "a"; eval(code); });\nrun(() => { const code = "b"; eval(code); });',
+    'const code = "a";\nlog(code, other.code, { code: 1 });\neval(code);',
   ];
   assert.deepEqual(await reportedLines(t, EVAL, lowered, 'tests/app.test.js'), allAs(lowered, 'warning'));
+  const kept = [
+    'eval(code);',
+    'run((code) => eval(code));',
+    "import { source } from './source.js';\neval(source);",
+    'const code = build("a");\neval(code);',
+    'const code = "a".concat(other);\neval(code);',
+    'eval(tag`a`);',
+    'eval(...parts);',
+    'new Function(name, "return 1");',
+    // Another value for the same name anywhere in the file.
+    'let code = "a";\ncode = load();\neval(code);',
+    'let code = "a";\ncode ||= load();\neval(code);',
+    'let code = "a";\n[code] = load();\neval(code);',
+    'let code = "a";\n({ a: { b: [code] } } = load());\neval(code);',
+    'let code = "a";\n({ code = "b" } = load());\neval(code);',
+    'let code = "a";\nfor (code of list) eval(code);',
+    'let code = "a";\nfor ([, code] of list) eval(code);',
+    'const code = "a";\nfunction run(code) { eval(code); }',
+    'const code = "a";\nfunction run(a, ...code) { eval(code); }',
+    'const code = "a";\nconst run = ({ code }, b) => eval(code);',
+    'const code = "a";\nconst run = (code = "b") => eval(code);',
+    'const code = "a";\nconst run = async code => eval(code);',
+    'const code = "a";\nconst a = { run(b, code) { eval(code); } };',
+    'const code = "a";\ntry { run(); } catch (code) { eval(code); }',
+    'const code = "a";\n{ const { code } = load(); eval(code); }',
+    'const code = "a";\n{ let code; run(() => eval(code)); }',
+    'const code = "a";\n{ class code {} eval(code); }',
+    'const code = "a";\nrun(function code() { eval(code); });',
+    "const code = 'a';\nimport { b as code } from './b.js';\neval(code);",
+    // Not in the block of the name, so it is another one.
+    'function run() { const code = "a"; }\neval(code);',
+    'eval(code);\nconst code = "a";',
+    // Everybody can set these.
+    'code = "a";\neval(code);',
+    'var code = "a";\nwindow[key] = load();\neval(code);',
+    'let code = "a";\nc\\u006fde = load();\neval(code);',
+    'const code = "a";\nwith (load()) { eval(code); }',
+  ];
+  assert.deepEqual(await reportedLines(t, EVAL, kept, 'tests/app.test.js'), allAs(kept, 'error'));
+  const typed = ['const code = "a";\nconst run = (a: { b: string; c: string }, code: string): void => eval(code);', 'const code = "a";\nfunction run(code?: string) { eval(code); }'];
+  assert.deepEqual(await reportedLines(t, EVAL, typed, 'tests/app.test.ts'), allAs(typed, 'error'));
+  const html = ['const html = "<p>";\nconst a = <p dangerouslySetInnerHTML={{ __html: html }} />;', 'const html = "<p>";\ndocument.write(html, "a");'];
+  assert.deepEqual(await reportedLines(t, HTML, html, 'tests/app.test.jsx'), allAs(html, 'warning'));
+  // In a component and on a page the markup can set a name.
+  const component = ['<script>\nexport let html = "a";\nel.innerHTML = html;\n</script>', '<script>\nlet html = "a";\nel.innerHTML = html;\n</script>\n<input bind:value={html}>'];
+  for (const name of ['tests/a.svelte', 'tests/a.vue', 'tests/a.html']) assert.deepEqual(await reportedLines(t, HTML, component, name), allAs(component, 'error'), name);
 });
 
 test('lowerTestFindings turns the lower severity off, and a severity in the rules comes before it', async (t) => {
-  const line = ['eval(code);'];
+  const line = ['eval("code");'];
   const severity = async (config) => (await reportedLines(t, EVAL, line, 'tests/a.js', { config }))[0]?.[1];
   assert.equal(await severity({}), 'warning');
   assert.equal(await severity({ lowerTestFindings: true }), 'warning');
@@ -212,7 +287,7 @@ test('lowerTestFindings turns the lower severity off, and a severity in the rule
 });
 
 test('--fail-on compares the severity in the report, and the text report shows and counts it', async (t) => {
-  const root = await makeTree(t, { 'SECURITY.md': '# Security\n', 'tests/a.js': 'eval(code);\n' });
+  const root = await makeTree(t, { 'SECURITY.md': '# Security\n', 'tests/a.js': 'eval("code");\n' });
   const cli = async (...argv) => {
     const stdout = captureStream();
     const code = await run(['scan', '.', ...argv], { stdout, stderr: captureStream(), cwd: root });
@@ -228,7 +303,7 @@ test('--fail-on compares the severity in the report, and the text report shows a
 });
 
 test('a baseline and the fingerprints from before still know a finding with a lower severity', async (t) => {
-  const tree = { 'tests/a.js': 'eval(code);\nel.innerHTML = value;\n' };
+  const tree = { 'tests/a.js': 'eval("code");\nconst value = "<p>";\nel.innerHTML = value;\n' };
   const before = await scanTree(t, tree, { config: { lowerTestFindings: false } });
   const now = await scanTree(t, tree);
   const hashes = (result) => toSarif(result).runs[0].results.map((entry) => [entry.ruleId, entry.partialFingerprints]);
@@ -275,6 +350,7 @@ test('repo/dangerous-html-sink leaves numbers and fixed text on both sides of a 
     'label.innerHTML = Numbers(value);',
     'label.innerHTML = Number(value).label;',
     'label.innerHTML = my.Number(value);',
+    'label.innerHTML = Math.constructor(value);',
     'button.innerHTML = open ? "Close" : name;',
     'button.innerHTML = open ? name : "Open";',
     'button.innerHTML = open ? "Close" : "Open" + name;',
@@ -329,6 +405,9 @@ test('repo/dangerous-html-sink leaves fixed React HTML, types and assertions cle
     'const a = <p dangerouslySetInnerHTML={{ __html: `<b>${html}</b>` }} />;',
     'const a = <p dangerouslySetInnerHTML={{ __html: "a", ...rest }} />;',
     'const a = <p dangerouslySetInnerHTML={{ __html: "a", __html: html }} />;',
+    'const a = <p dangerouslySetInnerHTML={"a", html} />;',
+    'const a = <p dangerouslySetInnerHTML={{ __html: "a" }.b || html} />;',
+    'const a = h("p", { dangerouslySetInnerHTML: { __html: "a" }.b || html });',
     'const a = <p dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />;',
     'const a = <p dangerouslySetInnerHTML={html ? { __html: html } : undefined} />;',
     'const a = <p dangerouslySetInnerHTML={makeHtml("a")} />;',
@@ -348,7 +427,8 @@ test('repo/child-process-injection leaves a tool with an argument list clean, an
   const file = (line) => `const exec = require('@actions/exec'); // or child_process\nconst cp = require('child_process');\n${line}`;
   assert.deepEqual(await reportedLines(t, CHILD, [
     "exec.exec('7z', ['x', download, '-bd', `-o${folder}`], { silent: true });",
-    'exec.exec("git", ["tag", "v" + version]);',
+    "exec.exec('7z.exe', ['x', `-o${folder}`]);",
+    'exec.exec("unzip", ["-d", "a/" + folder], { cwd: root, silent: true, });',
   ].map(file)), []);
   const kept = [
     "exec.exec(`7z ${name}`, ['x', `-o${folder}`]);",
@@ -358,7 +438,21 @@ test('repo/child-process-injection leaves a tool with an argument list clean, an
     "exec.exec('powershell.exe', ['-Command', `ls ${folder}`]);",
     "exec.exec('docker', ['run', image, 'sh', '-c', `ls ${folder}`]);",
     "exec.exec('git', ['-c', `core.sshCommand=${command}`]);",
-    "exec.exec('tool', [`-o${folder}`], { shell: true });",
+    "exec.exec('7z', [`-o${folder}`], { shell: true });",
+    "exec.exec('7z', [`-o${folder}`], { silent: true, 'shell': true });",
+    "exec.exec('7z', [`-o${folder}`], { shell });",
+    "exec.exec('7z', [`-o${folder}`], { ...options });",
+    "exec.exec('7z', [`-o${folder}`], options);",
+    "exec.exec('7z', [`-o${folder}`].concat(`${name}`), options);",
+    // Tools that run code or a command from an argument.
+    'exec.exec("node", ["-p", `require("${name}")`]);',
+    'exec.exec("node", [`--eval=run("${name}")`]);',
+    'exec.exec("php", ["-r", `echo ${name};`]);',
+    'exec.exec("awk", [`{system("rm ${name}")}`, file]);',
+    'exec.exec("find", [".", "-exec", `${name}`]);',
+    'exec.exec("tar", ["xf", file, `--to-command=${name}`]);',
+    'exec.exec("ssh", [host, `ls ${name}`]);',
+    'exec.exec("git", ["tag", "v" + version]);',
     'cp.exec(`ls ${folder}`, [], done);',
     'cp.execSync("ls " + folder);',
   ].map(file);
@@ -379,6 +473,19 @@ test('repo/committed-dotenv leaves a file with only harmless settings clean', as
   const kept = [
     'PORT=3000\nDB_PASSWORD=postgres',
     'PORT=3000\nDB_PASS=hunter',
+    'DB_PSWD=winter',
+    'DBPW=summer',
+    'MYSQL_ROOT_PSW=hunter',
+    'WIFI_PSK=correct',
+    'WALLET=abandon',
+    'RECOVERY_WORDS="apple banana"',
+    'DB_SENHA=abacaxi',
+    'ADMIN_MDP=soleil',
+    'DB_CLAVE=verano',
+    'ADMIN=Winter24',
+    'NOTE=correct horse battery staple',
+    'NTFY_URL=https://ntfy.sh/my-private-alerts',
+    'ALERTS=https://ntfy.sh/my-private-alerts',
     'NEXTAUTH_SECRET=changed',
     'MINIO_ACCESS_KEY=minioadmin',
     'WALLET_MNEMONIC="word word word word"',
@@ -413,6 +520,10 @@ test('the checks for harmless code stay fast on hostile files', async (t) => {
     'src/writes.js': fill('document.write("a", '),
     'src/props.js': fill('{ dangerouslySetInnerHTML: { __html: "a" + '),
     'src/declared.js': fill('eval(a, {'),
+    'tests/words.js': `await 0;\n${Array.from({ length: 200 }, (_, line) => `a=${Array.from({ length: 200 }, (__, word) => `z${line * 200 + word}`).join('+')};\n`).join('')}${'eval(a);'.repeat(8000)}`,
+    'tests/blocks.js': `let a = "b";\n${fill('[a,')}${' '.repeat(200_000)}${'eval(a);'.repeat(8000)}`,
+    'tests/fixed.js': `${Array.from({ length: 3000 }, (_, index) => `const v${index} = ${index === 0 ? '"a"' : `v${index - 1} + "b"`};`).join('\n')}\n${Array.from({ length: 3000 }, (_, index) => `eval(v${index});`).join('')}`,
+    'tests/short.js': `const a = "b";\n${fill('a + a, ')}\n${'eval(a);'.repeat(8000)}`,
     'tests/names.js': `${fill('a = b, b = a, ')}${fill('eval(a + b), ')}`,
     'tests/many.js': fill('c = fetch; a.innerHTML = b + c;\n'),
     'tests/open.js': `fetch(a);\n${fill('a = (b = [eval(a), ')}`,
