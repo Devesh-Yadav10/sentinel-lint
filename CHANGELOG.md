@@ -2,6 +2,12 @@
 
 All notable changes to sentinel-lint are documented in this file. The format is based on Keep a Changelog, and this project uses Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+
+- Added a checkout-only `examples/agent-sdk` program that shows how an agent SDK can drive the read only MCP server. Its offline run uses a fake model on a temporary repository, needs no key, prints the scanner's own fix preview and writes nothing.
+
 ## [0.18.0] - 2026-12-28
 
 ### Added
