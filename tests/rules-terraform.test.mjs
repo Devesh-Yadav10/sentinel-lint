@@ -1220,3 +1220,49 @@ test('many unfinished Terraform conditions are read quickly', async (t) => {
   await scanTree(t, { 'main.tf': `resource "aws_db_instance" "db" {\n${'  publicly_accessible = (true || (\n'.repeat(20000)}` });
   assert.ok(cpuNow() - start < 5000);
 });
+
+const CLOUDTRAIL_VALIDATION_RULE_ID = 'terraform/cloudtrail-log-validation-disabled';
+
+test('flags explicitly disabled CloudTrail log validation', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_cloudtrail" "audit" {
+  enable_log_file_validation = false
+}
+resource "aws_cloudtrail" "quoted" {
+  enable_log_file_validation = "false"
+}
+`,
+  });
+  const findings = byRule(result, CLOUDTRAIL_VALIDATION_RULE_ID);
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [[2, 3], [5, 3]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-778');
+  assert.match(findings[0].message, /enable_log_file_validation/);
+});
+
+test('ignores enabled, omitted, dynamic and unrelated CloudTrail settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_cloudtrail" "enabled" {
+  # enable_log_file_validation = false
+  description = "enable_log_file_validation = false"
+  enable_log_file_validation = true
+}
+resource "aws_cloudtrail" "omitted" {}
+resource "aws_cloudtrail" "dynamic" {
+  enable_log_file_validation = var.enabled
+}
+data "aws_cloudtrail" "read_only" { enable_log_file_validation = false }
+module "trail" { enable_log_file_validation = false }
+resource "aws_other" "unrelated" { enable_log_file_validation = false }
+`,
+  });
+  assert.deepEqual(byRule(result, CLOUDTRAIL_VALIDATION_RULE_ID), []);
+});
+
+test('caps CloudTrail log validation findings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 101 }, (_, i) =>
+      `resource "aws_cloudtrail" "trail${i}" { enable_log_file_validation = false }`).join('\n'),
+  });
+  assert.equal(byRule(result, CLOUDTRAIL_VALIDATION_RULE_ID).length, 100);
+});

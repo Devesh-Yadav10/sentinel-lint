@@ -2730,6 +2730,25 @@ reported. Keys that cannot rotate are skipped: asymmetric keys
 non-`ENCRYPT_DECRYPT` `key_usage`, keys with `custom_key_store_id` set, or keys
 where these attributes are configured by a variable or non-literal value.
 
+## terraform/cloudtrail-log-validation-disabled
+
+Severity: `warning` | CWE: CWE-778 | Applies to: `**/*.tf`
+
+Flags `aws_cloudtrail` resources that explicitly set
+`enable_log_file_validation = false`. Log file validation provides cryptographic
+digests for verifying delivered audit logs against modification or deletion.
+
+```hcl
+resource "aws_cloudtrail" "audit" {
+  enable_log_file_validation = false
+}
+```
+
+Set `enable_log_file_validation = true`. The quoted string `"false"` also
+counts. Only literal values on resource blocks are checked; omitted settings,
+variables, comments, data sources and modules are not reported. Findings are
+capped at 100 per file.
+
 ## terraform/open-security-group-ingress
 
 This Terraform security group opens SSH, RDP or all ports to the entire
