@@ -223,7 +223,9 @@ const unpinnedNpx = defineRule({
       findings.push({
         line: pkg.node.line,
         column: pkg.node.column,
-        message: `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${packageNameOf(pkg.value)}@<version>".`,
+        message: /\$(?:\{|env:)/i.test(pkg.value.replace(/@[^@/]*$/, ''))
+          ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}", where a variable picks the package. Its value can bring in unreviewed code; write the package name and an exact version.`
+          : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${packageNameOf(pkg.value)}@<version>".`,
       });
     }
     return findings;

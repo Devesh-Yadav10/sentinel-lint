@@ -227,6 +227,19 @@ test('mcp/unpinned-npx-package requires an exact registry version', async (t) =>
   }
 });
 
+test('mcp/unpinned-npx-package says when a variable picks the package', async (t) => {
+  const messageFor = async (spec) => {
+    const result = await scanTree(t, manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`));
+    return byRule(result, 'mcp/unpinned-npx-package')[0].message;
+  };
+  for (const spec of ['${PKG}@1.2.3', '@${SCOPE}/server@1.2.3', 'alias@npm:${PKG}@1.2.3', 'some-$env:PKG@1.2.3']) {
+    assert.match(await messageFor(spec), /a variable picks the package/, spec);
+  }
+  for (const spec of ['some-server', 'some-server@${VERSION}', 'some-server@$env:VERSION', 'alias@npm:other@${V}']) {
+    assert.match(await messageFor(spec), /no exact version/, spec);
+  }
+});
+
 test('mcp/unpinned-npx-package understands the package flag', async (t) => {
   const result = await scanTree(
     t,
