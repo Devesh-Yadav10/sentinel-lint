@@ -1416,6 +1416,51 @@ test('repo/python-marshal-loads ignores clean inputs and near misses', async (t)
   assert.equal(byRule(result, MARSHAL_RULE).length, 0);
 });
 
+const OS_SYSTEM_RULE = 'repo/python-os-system';
+
+test('repo/python-os-system flags imported module and direct calls', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import os\nos.system(f"echo {user_input}")\nif True:\n  os.system(cmd)\n',
+    'alias.py': 'import json, os as operating\noperating.system(cmd)\n',
+    'direct.py': 'from os import (\n  system as execute,\n)\nexecute(cmd)\n',
+    'star.py': 'from os import *\nsystem(cmd)\n',
+    'direct-name.py': 'from os import system\nsystem(cmd)\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.equal(findings.length, 6);
+  assert.deepEqual(findings.filter((finding) => finding.file === 'module.py')
+    .map(({ line, column }) => [line, column]), [[2, 1], [4, 3]]);
+  assert.match(findings[0].message, /command injection/);
+});
+
+test('repo/python-os-system ignores clean inputs and near misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import os', 'import subprocess', 'subprocess.run(["echo", user_input])',
+      'os.getcwd()', 'obj.system(cmd)', 'wrapper.os.system(cmd)',
+      '# os.system(cmd)', 'example = "os.system(cmd)"', 'doc = """os.system(cmd)"""',
+      'fn = os.system', 'def system(cmd): pass', 'system(cmd)',
+    ].join('\n'),
+    'unimported.py': 'os.system(cmd)\n',
+    'text.py': '# import os\nexample = "import os"\nos.system(cmd)\n',
+    'other.py': 'from helpers import system\nsystem(cmd)\n',
+    'relative.py': 'from .os import system\nsystem(cmd)\n',
+    'alias.py': 'import os as operating\nos.system(cmd)\n',
+    'other.txt': 'import os\nos.system(cmd)\n',
+  });
+  assert.equal(byRule(result, OS_SYSTEM_RULE).length, 0);
+});
+
+test('repo/python-os-system caps findings and handles unfinished calls', async (t) => {
+  const result = await scanTree(t, {
+    'many.py': 'import os\n' + 'os.system(cmd)\n'.repeat(1100),
+    'broken.py': 'import os\nos.system(\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.equal(findings.filter((finding) => finding.file === 'many.py').length, 50);
+  assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
+});
+
 const SHELVE_RULE = 'repo/python-shelve-open';
 
 test('repo/python-shelve-open flags imported module and direct calls', async (t) => {

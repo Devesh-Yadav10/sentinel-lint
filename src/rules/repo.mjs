@@ -1902,6 +1902,36 @@ const pythonMarshalLoads = defineRule({
   },
 });
 
+const pythonOsSystem = defineRule({
+  id: 'repo/python-os-system',
+  title: 'Python os.system shell execution',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-78',
+  docsUrl: DOCS + 'repopython-os-system',
+  rationale:
+    'os.system executes a command string through a system shell, risking command injection when the string includes untrusted input.',
+  fix: 'Use subprocess.run with a list of arguments and shell=False (the default).',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, 'os')) return [];
+    const findings = [];
+    for (const start of importedCalls(maskPythonSource(ctx.text), 'os', ['system'])) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message: 'os.system invokes a system shell and risks command injection. Use subprocess.run with an argument list instead.',
+      });
+    }
+    return findings;
+  },
+});
+
 const pythonShelveOpen = defineRule({
   id: 'repo/python-shelve-open',
   title: 'Python shelve deserialization',
@@ -2292,6 +2322,7 @@ export const repoRules = Object.freeze([
   pythonSubprocessShellTrue,
   pythonTempfileMktemp,
   pythonMarshalLoads,
+  pythonOsSystem,
   pythonShelveOpen,
   pythonXmlEtreeUnsafe,
   pythonSslUnverifiedContext,
