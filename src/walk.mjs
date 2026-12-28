@@ -21,6 +21,7 @@ import path from 'node:path';
 import { getHeapStatistics } from 'node:v8';
 import { DEFAULT_CONFIG } from './config.mjs';
 import { matchesAnyGlob } from './globs.mjs';
+import { isTooManyOpen, retryOpen } from './open-files.mjs';
 import { isDockerfile, securitySurface } from './surfaces.mjs';
 import { compareText as compareStrings } from './text.mjs';
 
@@ -74,8 +75,9 @@ const TEXT_HEAP_SHARE = 0.4;
 const SAMPLE_BYTES = 8192;
 // Most of the time to read a small file or a folder is waiting for the disk, so many are
 // read at the same time. A larger file waits for its turn, so 8 MB at most are read and
-// not yet used. What fails is read again in its turn. Nothing else is read beside these
-// two, because too many open files say nothing about the one that fails.
+// not yet used. What fails is read again in its turn, with no other read of this scan beside
+// it. When too many files are open, that read waits for other programs and scans, and this
+// scan reads one file or folder after the other from then on.
 const READ_AHEAD_FILES = 32;
 const READ_AHEAD_FOLDERS = 16;
 const READ_AHEAD_BYTES = 256 * 1024;
@@ -247,16 +249,16 @@ export async function walkRepository(root, options = {}) {
   const excludeBelow = exclude.filter((glob) => /(?:^|\/)\*\*(?:\/\*)?$/.test(glob));
   const isIncluded = (relative) => !matches(relative, exclude) && (include.length === 0 || matches(relative, include));
 
-  /** Size and bytes of a file, or the error. Without bytes when it is too large, or larger than `most`. */
+  const patiently = retryOpen();
+  const settle = (reading) => reading.catch((error) => ({ error }));
+  let isShort = false;
+
+  /** Size and bytes of a file. Without bytes when it is too large, or larger than `most`. */
   async function readBytes(contentPath, most = maxFileSize) {
-    try {
-      const { size } = await fs.stat(contentPath);
-      if (size > maxFileSize || size > most) return { size };
-      const bytes = await fs.readFile(contentPath);
-      return { size, bytes, moved: pinned && (await fs.realpath(contentPath)) !== contentPath };
-    } catch (error) {
-      return { error };
-    }
+    const { size } = await fs.stat(contentPath);
+    if (size > maxFileSize || size > most) return { size };
+    const bytes = await fs.readFile(contentPath);
+    return { size, bytes, moved: pinned && (await fs.realpath(contentPath)) !== contentPath };
   }
 
   /** Read one file into the result. Returns false when nothing was added. */
@@ -264,8 +266,7 @@ export async function walkRepository(root, options = {}) {
     const surface = securitySurface(relative);
     try {
       const isRead = early.bytes !== undefined || early.size > maxFileSize;
-      const { size, bytes, moved, error } = isRead ? early : await readBytes(contentPath);
-      if (error !== undefined) throw error;
+      const { size, bytes, moved } = isRead ? early : await patiently(() => readBytes(contentPath));
       if (size > maxFileSize) {
         stats.tooLargeSkipped += 1;
         if (surface !== null) {
@@ -315,11 +316,11 @@ export async function walkRepository(root, options = {}) {
   const links = [];
   const stack = [{ directory: resolvedTarget, depth: 0, dockerfilesOnly: false }];
   let entryCount = 0;
-  const list = (directory) => fs.readdir(directory, { withFileTypes: true }).then((entries) => ({ entries }), (error) => ({ error }));
+  const list = async (directory) => ({ entries: await fs.readdir(directory, { withFileTypes: true }) });
 
   while (stack.length > 0) {
     // The next folders are listed already while this one is looked at, in the same order as before.
-    for (const next of stack.slice(-READ_AHEAD_FOLDERS)) if (next.depth <= maxDepth) next.listing ??= list(next.directory);
+    for (const next of stack.slice(isShort ? -1 : -READ_AHEAD_FOLDERS)) if (next.depth <= maxDepth) next.listing ??= settle(list(next.directory));
     const { directory, depth, dockerfilesOnly, listing } = stack.pop();
     const relativeDirectory = toPosix(path.relative(resolvedRoot, directory));
     if (depth > maxDepth) {
@@ -336,8 +337,9 @@ export async function walkRepository(root, options = {}) {
 
     let { entries, error } = await listing;
     if (error !== undefined) {
+      isShort ||= isTooManyOpen(error);
       await Promise.all(stack.map((next) => next.listing));
-      ({ entries, error } = await list(directory));
+      ({ entries, error } = await settle(patiently(() => list(directory))));
     }
     if (error !== undefined) {
       if (dockerfilesOnly) {
@@ -425,9 +427,10 @@ export async function walkRepository(root, options = {}) {
   const started = [];
   for (let index = 0; index < candidates.length; index += 1) {
     const { relative, absolute } = candidates[index];
-    const end = Math.min(candidates.length, index + READ_AHEAD_FILES, index + maxFiles - files.length);
-    for (let next = index + started.length; next < end; next += 1) started.push(readBytes(candidates[next].absolute, READ_AHEAD_BYTES));
+    const end = Math.min(candidates.length, index + (isShort ? 1 : READ_AHEAD_FILES), index + maxFiles - files.length);
+    for (let next = index + started.length; next < end; next += 1) started.push(settle(readBytes(candidates[next].absolute, READ_AHEAD_BYTES)));
     const early = await started.shift();
+    isShort ||= isTooManyOpen(early?.error);
     if (early !== undefined && early.bytes === undefined) await Promise.all(started);
     let reason = null;
     if (files.length >= maxFiles) {
