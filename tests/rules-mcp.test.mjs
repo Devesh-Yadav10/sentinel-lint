@@ -199,6 +199,7 @@ test('mcp/unpinned-npx-package requires an exact registry version', async (t) =>
     ['some-server@${V:-${D}}', 1],
     ['some-server@${V:-${D:-latest}}', 1],
     ['some-server@${env:${N}}', 1],
+    [`some-server@${'${V:-'.repeat(50_000)}1.2.3${'}'.repeat(50_000)}`, 1],
     ['some-server@$env:VERSION', 1],
     ['@scope/server@1.2.${env:PATCH}', 1],
     ['alias@npm:other@${env:VERSION}', 1],

@@ -60,15 +60,27 @@ const EXACT_REGISTRY_VERSION = /^\d+\.\d+\.\d+(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][
 
 // `${env:VERSION}`, `${input:version}`, `${VERSION:-latest}` and `$env:VERSION`: the colon is part of the variable, not
 // of a URL or an alias.
-const COLON_VARIABLE = /\$\{[^{}]*\}|\$env:\w+/gi;
+// The default of a variable can hold another one, as in `${V:-${D}}`. Read once from left to right, however deep it is.
+function withoutVariables(text) {
+  const out = [];
+  const open = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '$' && text[i + 1] === '{') {
+      open.push(out.length);
+      out.push('${');
+      i += 1;
+    } else if (text[i] === '}' && open.length > 0) {
+      out.length = open.pop();
+      out.push('$VARIABLE');
+    } else {
+      out.push(text[i]);
+    }
+  }
+  return out.join('').replace(/\$env:\w+/gi, () => '$VARIABLE');
+}
 
 export function isPinnedPackageSpec(spec) {
-  let trimmed = String(spec).trim();
-  let previous;
-  do {
-    previous = trimmed;
-    trimmed = trimmed.replace(COLON_VARIABLE, () => '$VARIABLE');
-  } while (trimmed !== previous);
+  const trimmed = withoutVariables(String(spec).trim());
   if (trimmed.length === 0) return true;
   if (/^(?:https?:|git\+|file:|\.{1,2}\/|\/)/i.test(trimmed)) return true;
 
