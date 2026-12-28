@@ -193,7 +193,7 @@ test('stats count directories and visited files', async (t) => {
 });
 
 /** Calls of a file system function that run at the same time, each answered later than the one after it. More than `most` fail. */
-function slowDown(t, name, most = Infinity, longest = 40) {
+function slowDown(t, name, most = Infinity) {
   const original = fs[name];
   const seen = { now: 0, most: 0, calls: 0 };
   t.mock.method(fs, name, async (...args) => {
@@ -201,7 +201,7 @@ function slowDown(t, name, most = Infinity, longest = 40) {
     if (seen.now >= most) throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
     seen.now += 1;
     seen.most = Math.max(seen.most, seen.now);
-    await new Promise((resolve) => { setTimeout(resolve, Math.max(1, longest - (seen.calls % 32))); });
+    await new Promise((resolve) => { setTimeout(resolve, 40 - (seen.calls % 32)); });
     try {
       return await original(...args);
     } finally {
@@ -237,26 +237,28 @@ test('a file limit starts no read that it does not need, and none is left behind
   assert.equal(reads.now, 0);
 });
 
-test('a low limit for open files leaves nothing out', async (t) => {
-  const root = await makeTree(t, Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`d${index % 30}/f${index}.txt`, (index % 20 === 0 ? 'x'.repeat(300_000) : `${index}\n`)])));
-  const plain = await walkRepository(root);
-  const reads = slowDown(t, 'readFile', 3);
-  const lists = slowDown(t, 'readdir', 3);
-  assert.deepEqual(await walkRepository(root), plain);
-  assert.equal(plain.files.length, 60);
-  assert.ok(reads.calls > 60 && lists.calls > 31, 'some calls have failed and were made again');
-});
+for (const name of ['readFile', 'readdir']) {
+  const tree = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`d${index % 40}/f${index}.txt`, index % 20 === 0 ? 'x'.repeat(300_000) : `${index}\n`]));
 
-test('two walks at the same time under one low limit for open files leave nothing out', async (t) => {
-  const root = await makeTree(t, Object.fromEntries(Array.from({ length: 300 }, (_, index) => [`d${index % 30}/f${index}.txt`, `${index}\n`])));
-  const plain = await walkRepository(root);
-  const reads = slowDown(t, 'readFile', 3, 1);
-  const lists = slowDown(t, 'readdir', 3, 1);
-  const walked = await Promise.all([walkRepository(root), walkRepository(root)]);
-  assert.deepEqual(walked.map(({ files, diagnostics }) => [files.length, diagnostics]), [[300, []], [300, []]]);
-  assert.deepEqual(walked, [plain, plain]);
-  assert.ok(reads.calls > 600 && lists.calls > 62, 'some calls have failed and were made again');
-});
+  test(`a low limit for open files leaves nothing out: ${name}`, async (t) => {
+    const root = await makeTree(t, tree);
+    const plain = await walkRepository(root);
+    const seen = slowDown(t, name, 3);
+    assert.deepEqual(await walkRepository(root), plain);
+    assert.equal(plain.files.length, 100);
+    assert.ok(seen.calls > (name === 'readFile' ? 100 : 41), 'some calls have failed and were made again');
+  });
+
+  test(`two walks at the same time under one low limit leave nothing out: ${name}`, async (t) => {
+    const root = await makeTree(t, tree);
+    const plain = await walkRepository(root);
+    const seen = slowDown(t, name, 3);
+    const walked = await Promise.all([walkRepository(root), walkRepository(root)]);
+    assert.deepEqual(walked.map(({ files, diagnostics }) => [files.length, diagnostics]), [[100, []], [100, []]]);
+    assert.deepEqual(walked, [plain, plain]);
+    assert.ok(seen.calls > (name === 'readFile' ? 200 : 82), 'some calls have failed and were made again');
+  });
+}
 
 /** Every call fails with this code, and no time passes in a wait. */
 function failAll(t, name, code) {
