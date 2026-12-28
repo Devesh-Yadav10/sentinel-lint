@@ -27,7 +27,7 @@ const WAIT_RE = /\bawait\b/;
 const BINDING_RE = /(?<![\w$.])(?:function\s*\*?\s*([A-Za-z_$][\w$]*)|([A-Za-z_$][\w$]*)\s*[-+|&?]{0,2}=(?![=>])|(?:const|let|var)\s*[{[]([^={}[\]]{1,300})[}\]]\s*=)/g;
 // The names between brackets in front of "=>" or "{", and "a =>". A condition matches too, which
 // only makes the check more careful.
-const PARAMETER_RE = /\(([^()]{1,300})\)\s*(?:=>|\{)|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=>/g;
+const PARAMETER_RE = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=>|\(([^()]{1,300})\)\s*(?:=>|\{)/g;
 // Words of the language and things of a browser that hold no text from outside on their own.
 const KNOWN_WORDS = new Set((
   'async case catch class const delete do else false finally for function if in instanceof let new null of return switch this throw true try typeof undefined var void while with ' +
@@ -52,14 +52,17 @@ function expressionAt(code, start, limit, atComma) {
   return last === code.length ? code.slice(start) : null;
 }
 
-/** The offsets behind the names of each match, by name. */
+/** The offsets behind the names of each match, by name. The last group is a list of names. */
 function placesOfNames(code, regex) {
   const places = new Map();
   for (const match of code.matchAll(regex)) {
-    const names = match.slice(1).find((group) => group !== undefined) ?? '';
-    for (const [name] of names.matchAll(WORD_RE)) {
-      if (!places.has(name)) places.set(name, []);
-      places.get(name).push(match.index + match[0].length);
+    const end = match.index + match[0].length;
+    const list = match.at(-1);
+    const names = list === undefined ? [match[1] ?? match[2]] : list.match(WORD_RE) ?? [];
+    for (const name of names) {
+      const known = places.get(name);
+      if (known === undefined) places.set(name, [end]);
+      else known.push(end);
     }
   }
   return places;
@@ -94,7 +97,11 @@ function outsideCheck(text, code) {
   function findWords(name) {
     const places = bindings.get(name) ?? [];
     // Nobody knows what a parameter or an imported name holds.
-    if (outside.length > 0 && (places.length === 0 || parameters.has(name))) return null;
+    if (outside.length > 0) {
+      if (places.length === 0) return null;
+      parameters ??= placesOfNames(code, PARAMETER_RE);
+      if (parameters.has(name)) return null;
+    }
     if (places.length > MAX_VALUES) return null;
     const words = new Set();
     for (const place of places) {
@@ -117,7 +124,6 @@ function outsideCheck(text, code) {
     if (isSelfContained) return false;
     if (expression === null || WAIT_RE.test(expression) || readsOutside(start, start + expression.length)) return true;
     bindings ??= placesOfNames(code, BINDING_RE);
-    parameters ??= placesOfNames(code, PARAMETER_RE);
     for (const name of names) {
       if (traced.has(name)) continue;
       if (names.size > MAX_NAMES) return true;
