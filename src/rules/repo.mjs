@@ -574,6 +574,12 @@ function hasFixedArguments(text, start, getCode, isFixedName) {
   return false;
 }
 
+// An inline array in a test page may hold the whole list of scripts to load. Read the
+// original text, so a comment or markup cannot stand in for a missing piece. Require
+// a quoted separator and both closing parentheses, with no other argument or operator.
+const QUOTED_HTML = `(?=["'])${PLAIN_HTML_STRING.source}`;
+const JOINED_HTML_RE = new RegExp(String.raw`^\s*\[\s*${QUOTED_HTML}(?:\s*,\s*${QUOTED_HTML})*\s*\]\.join\(\s*${QUOTED_HTML}\s*\)\s*\)`);
+
 // "dangerouslySetInnerHTML={{ __html:", the same as a property, and the property alone.
 const HTML_PROP_RE = /\s*(?:=\s*\{|:)\s*(?:(\{)\s*(?:__html|"__html"|'__html')\s*:)?/y;
 
@@ -690,6 +696,12 @@ const dangerousHtmlSink = defineRule({
         name: 'document.write()',
         regex: /\bdocument\.write(?:ln)?\s*\(/g,
         isFixed: (start, end, isFixedName) => hasFixedArguments(getText(), end, getCode, isFixedName),
+        isTestPageList: (start, end) =>
+          /\.html?$/i.test(ctx.file.name) &&
+          ctx.text.startsWith('document.write(', start) &&
+          // In an event attribute the browser can turn a character reference into a quote.
+          /<script>[^<>]*$/i.test(ctx.text.slice(Math.max(0, start - MAX_REGEXP_CALL_LENGTH), start)) &&
+          JOINED_HTML_RE.test(ctx.text.slice(end, end + MAX_REGEXP_CALL_LENGTH)),
       },
     ];
 
@@ -708,7 +720,7 @@ const dangerousHtmlSink = defineRule({
             line,
             column,
             message: `${sink.name} writes a string into the DOM. Sanitize the value or use a text only API such as textContent.`,
-            ...inTest((isFixedName) => sink.isFixed(start, end, isFixedName)),
+            ...inTest((isFixedName) => sink.isFixed(start, end, isFixedName) || sink.isTestPageList?.(start, end)),
           });
         }
         match = sink.regex.exec(masked);

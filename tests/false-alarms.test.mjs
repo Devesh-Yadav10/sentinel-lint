@@ -172,6 +172,36 @@ test('eval and HTML writes of text in a test, a fixture or a benchmark are warni
   assert.deepEqual([...byRule(kept, EVAL), ...byRule(kept, HTML)].map(({ severity, note }) => [severity, note]), Array(shipped.length * 2).fill(['error', undefined]));
 });
 
+test('a test page that joins only quoted strings in document.write gets a warning', async (t) => {
+  const page = (value) => `<script>document.write(${value});</script>`;
+  const fixed = [page(`[
+    '<b>one</b>',
+    "<b>two</b>"
+  ].join('\\n')`)];
+  const kept = [
+    page("['a', name].join('')"),
+    page("['a', ...items].join('')"),
+    page("['a', , 'b'].join('')"),
+    page("['a', `value: ${name}`].join('')"),
+    page("['a', 'b'].join(name)"),
+    page("['a', 'b'].join('') + name"),
+    page("['a', 'b'].join(''), name"),
+    page("parts.join('')"),
+    page("['a', 'b'].join('' + name)"),
+    page("['a', 'b'].join('' /* separator */)"),
+    `<button onclick="document.write(['a&#39; + name + &#39;b'].join(''))">write</button>`,
+    page("['a', 'b'].map(load).join('')"),
+  ];
+  for (const file of ['test/index.html', 'test/index.htm']) {
+    assert.deepEqual(await reportedLines(t, HTML, fixed, file), allAs(fixed, 'warning'));
+    assert.deepEqual(await reportedLines(t, HTML, kept, file), allAs(kept, 'error'));
+    assert.deepEqual(await reportedLines(t, HTML, fixed, file, { config: { lowerTestFindings: false } }), allAs(fixed, 'error'));
+  }
+  assert.deepEqual(await reportedLines(t, HTML, fixed, 'index.html'), allAs(fixed, 'error'));
+  const script = ["document.write(['a', 'b'].join(''));"];
+  assert.deepEqual(await reportedLines(t, HTML, script, 'test/a.js'), allAs(script, 'error'));
+});
+
 test('a test that runs or writes text from outside stays an error', async (t) => {
   const kept = [
     'eval(await load());',

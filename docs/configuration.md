@@ -74,10 +74,12 @@ missing. Examples, documentation and everything below `.github` do not count.
 A value is written in the file when it is only text and numbers, as in
 `eval("1 + 1")`, or a `const` or `let` that never gets anything else in this file, as in
 `const code = "1 + 1"; eval(code)`. Such pieces may be joined with `+`, in a template or in
-a condition. Everything else stays an error: what comes from the network, a file, an
-artifact or a message, and also every parameter, import, `var`, list, object, property and
-result of a call, because nobody can say from this one file what they hold. In `.html`,
-`.vue` and `.svelte` files only text in the call itself counts.
+a condition. In a plain `<script>` block on an HTML test page, a call such as
+`document.write(["a", "b"].join(""))` also gets a warning when every item and the
+separator are quoted strings in the call. Values from the network, a file, an artifact
+or a message stay errors. So do parameters, imports, `var`, stored lists, objects,
+properties and unknown call results. In `.html`, `.htm`, `.vue` and `.svelte` files
+only text in the call itself counts.
 
 `--fail-on` compares the severity in the report. On the command line the default is
 `warning`, so such a finding fails a build like before. With `--fail-on error` it does not.

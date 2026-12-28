@@ -1703,7 +1703,9 @@ other use is reported. Use `textContent`, an escaping template engine or a
 maintained sanitizer.
 
 In a test, a fixture or a benchmark that writes the whole value itself, the finding is a
-warning, see [Findings in tests](configuration.md#findings-in-tests).
+warning. This includes an HTML test page that joins an inline list of quoted strings
+with a quoted separator as the only argument of `document.write`. A variable in that
+list or as its separator keeps the error. See [Findings in tests](configuration.md#findings-in-tests).
 
 ## repo/child-process-injection
 
