@@ -1451,6 +1451,43 @@ test('repo/python-os-system ignores clean inputs and near misses', async (t) => 
   assert.equal(byRule(result, OS_SYSTEM_RULE).length, 0);
 });
 
+test('repo/python-os-system ignores only fixed string arguments', async (t) => {
+  const result = await scanTree(t, {
+    'fixed.py': [
+      'import os',
+      'os.system("clear")',
+      "os.system('cls')",
+      'os.system("""clear""")',
+      'os.system(r"clear")',
+      'os.system(b"clear")',
+      'os.system("ls",)',
+      String.raw`os.system("say \"hi\"")`,
+      String.raw`os.system('say \'hi\'')`,
+    ].join('\n'),
+    'dynamic.py': [
+      'import os',
+      'os.system(cmd)',
+      'os.system(f"rm {name}")',
+      'os.system("rm " + name)',
+      'os.system("rm %s" % name)',
+      'os.system("rm {}".format(name))',
+      'os.system("a" if x else y)',
+      String.raw`os.system("rm \" " + name)`,
+    ].join('\n'),
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.equal(findings.length, 7);
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]), [
+    ['dynamic.py', 2],
+    ['dynamic.py', 3],
+    ['dynamic.py', 4],
+    ['dynamic.py', 5],
+    ['dynamic.py', 6],
+    ['dynamic.py', 7],
+    ['dynamic.py', 8],
+  ]);
+});
+
 test('repo/python-os-system caps findings and handles unfinished calls', async (t) => {
   const result = await scanTree(t, {
     'many.py': 'import os\n' + 'os.system(cmd)\n'.repeat(1100),

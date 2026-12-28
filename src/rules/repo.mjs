@@ -1872,6 +1872,9 @@ function importedCalls(masked, moduleName, functions) {
     .map(({ index }) => index);
 }
 
+const FIXED_PYTHON_STRING_ARGUMENT_RE =
+  /^\s*(?:[rRuUbB]|[bB][rR]|[rR][bB])?("""|'''|"|')\s*\1\s*,?\s*$/;
+
 const pythonMarshalLoads = defineRule({
   id: 'repo/python-marshal-loads',
   title: 'Python marshal deserialization',
@@ -1916,7 +1919,12 @@ const pythonOsSystem = defineRule({
   check(ctx) {
     if (!hasWords(ctx.text, 'os')) return [];
     const findings = [];
-    for (const start of importedCalls(maskPythonSource(ctx.text), 'os', ['system'])) {
+    const masked = maskPythonSource(ctx.text);
+    for (const start of importedCalls(masked, 'os', ['system'])) {
+      const openParen = masked.indexOf('(', start);
+      if (openParen !== -1 && FIXED_PYTHON_STRING_ARGUMENT_RE.test(readCallArgument(masked, openParen))) {
+        continue;
+      }
       if (findings.length >= MAX_TOKENS_PER_FILE) {
         reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
         break;
