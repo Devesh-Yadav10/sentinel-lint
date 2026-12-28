@@ -54,9 +54,14 @@ export function collectInsecureUrls(text) {
   return urls;
 }
 
-// npm accepts leading zeros in the core components (07.07.03 resolves to 7.7.3)
-// and any mix of leading = and v (v=1.2.3, =v1.2.3, vv1.2.3 resolve to 1.2.3).
-const EXACT_REGISTRY_VERSION = /^\d+\.\d+\.\d+(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// npm reads 07.07.03, v=1.2.3, 1.2.3-01 and 1.2.3beta as one version. It takes a longer text or a bigger number for a tag, which can move.
+const REGISTRY_VERSION = /^[=v]*(\d+)\.(\d+)\.(\d+)(?:-?[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function isExactRegistryVersion(version) {
+  if (version.length > 256) return false;
+  const match = REGISTRY_VERSION.exec(version);
+  return match !== null && match.slice(1, 4).every((part) => Number.isSafeInteger(Number(part)));
+}
 
 // `${env:VERSION}`, `${input:version}`, `${VERSION:-latest}` and `$env:VERSION`: the colon is part of the variable, not
 // of a URL or an alias.
@@ -87,7 +92,7 @@ export function isPinnedPackageSpec(spec) {
   const registry = canonicalRegistryPackageSpec(trimmed);
   if (registry !== null) {
     if (registry.version === null) return false;
-    return EXACT_REGISTRY_VERSION.test(registry.version.replace(/^[=v]+/, ''));
+    return isExactRegistryVersion(registry.version);
   }
 
   let version;
