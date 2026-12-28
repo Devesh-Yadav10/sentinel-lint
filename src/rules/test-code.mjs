@@ -13,9 +13,9 @@ const TEST_NOTE = 'By its path this file is a test, a fixture or a benchmark.';
 const OUTSIDE_RE = new RegExp([
   String.raw`\bfetch\w*\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b|\baxios\b|\bsuperagent\b|\bundici\b|\bgot\s*[.(]|\brequest\s*\(`,
   String.raw`\bhttps?\s*\.\s*\w|["'](?:node:)?https?["']|\bresponse(?:Text|XML)\b|\bajax\w*\s*\(|(?:\$|\bjQuery)\s*\.\s*(?:get|post|getScript|getJSON)\b`,
-  String.raw`artifacts?\b|\bdownload|\breadFile(?:Sync)?\b|\bcreateReadStream\b|\b(?:exec|execFile|spawn)Sync\b|\bprocess\s*\.\s*(?:env|argv|stdin)\b`,
+  String.raw`[Aa]rtifacts?\b|\b[Dd]ownload|\breadFile(?:Sync)?\b|\bcreateReadStream\b|\b(?:exec|execFile|spawn)Sync\b|\bprocess\s*\.\s*(?:env|argv|stdin)\b`,
   String.raw`\blocation\s*\.\s*(?:hash|search|href)\b|\bonmessage\b|\bpostMessage\b|\bevent\s*\.\s*data\b|\bdocument\s*\.\s*(?:cookie|referrer|URL)\b|\bURLSearchParams\b|\b(?:local|session)Storage\b`,
-].join('|'), 'gi');
+].join('|'), 'g');
 const MAX_EXPRESSION = 4000;
 const MAX_VALUE = 1000;
 const MAX_VALUES = 200;
@@ -71,10 +71,11 @@ function placesOfNames(code, regex) {
  * the value cannot be traced back to text in the file.
  */
 function outsideCheck(text, code) {
-  const outside = Array.from(text.matchAll(OUTSIDE_RE), (match) => match.index);
-  if (outside.length === 0 && !WAIT_RE.test(code)) return () => false;
-  const bindings = placesOfNames(code, BINDING_RE);
-  const parameters = placesOfNames(code, PARAMETER_RE);
+  // Read on demand, because the value is fixed text in many tests.
+  let outside;
+  let isSelfContained;
+  let bindings;
+  let parameters;
   const wordsByName = new Map();
   const traced = new Set(KNOWN_WORDS);
 
@@ -106,9 +107,17 @@ function outsideCheck(text, code) {
 
   return (start) => {
     const expression = expressionAt(code, start, MAX_EXPRESSION, false);
-    if (expression === null || WAIT_RE.test(expression) || readsOutside(start, start + expression.length)) return true;
     // Grows while it is read.
-    const names = new Set(expression.match(WORD_RE));
+    const names = new Set(expression?.match(WORD_RE));
+    if (expression !== null && names.size === 0) return false;
+    if (outside === undefined) {
+      outside = Array.from(text.matchAll(OUTSIDE_RE), (match) => match.index);
+      isSelfContained = outside.length === 0 && !WAIT_RE.test(code);
+    }
+    if (isSelfContained) return false;
+    if (expression === null || WAIT_RE.test(expression) || readsOutside(start, start + expression.length)) return true;
+    bindings ??= placesOfNames(code, BINDING_RE);
+    parameters ??= placesOfNames(code, PARAMETER_RE);
     for (const name of names) {
       if (traced.has(name)) continue;
       if (names.size > MAX_NAMES) return true;
