@@ -84,8 +84,9 @@ To see findings in the Security tab of your repository, follow the
 
 A coding agent can scan its own changes with `--format agent` and `--changed`,
 or drive the read only MCP server in a repository you do not trust; see
-[using sentinel-lint from a coding agent](docs/agents.md) and the shipped
-[agent skill](skills/sentinel-lint/SKILL.md).
+[using sentinel-lint from a coding agent](docs/agents.md), the shipped
+[agent skill](skills/sentinel-lint/SKILL.md) and the checkout-only
+[agent SDK example](https://github.com/draarivpatel-ui/sentinel-lint/tree/main/examples/agent-sdk).
 
 ## What it checks
 
