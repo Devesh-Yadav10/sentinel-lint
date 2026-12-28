@@ -54,21 +54,40 @@ export function collectInsecureUrls(text) {
   return urls;
 }
 
-const EXACT_REGISTRY_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// npm accepts leading zeros in the core components (07.07.03 resolves to 7.7.3)
+// and any mix of leading = and v (v=1.2.3, =v1.2.3, vv1.2.3 resolve to 1.2.3).
+const EXACT_REGISTRY_VERSION = /^\d+\.\d+\.\d+(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 // `${env:VERSION}`, `${input:version}`, `${VERSION:-latest}` and `$env:VERSION`: the colon is part of the variable, not
 // of a URL or an alias.
-const COLON_VARIABLE = /\$\{[^{}]*\}|\$env:\w+/gi;
+// The default of a variable can hold another one, as in `${V:-${D}}`. Read once from left to right, however deep it is.
+function withoutVariables(text) {
+  const out = [];
+  const open = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '$' && text[i + 1] === '{') {
+      open.push(out.length);
+      out.push('${');
+      i += 1;
+    } else if (text[i] === '}' && open.length > 0) {
+      out.length = open.pop();
+      out.push('$VARIABLE');
+    } else {
+      out.push(text[i]);
+    }
+  }
+  return out.join('').replace(/\$env:\w+/gi, () => '$VARIABLE');
+}
 
 export function isPinnedPackageSpec(spec) {
-  const trimmed = String(spec).trim().replace(COLON_VARIABLE, () => '$VARIABLE');
+  const trimmed = withoutVariables(String(spec).trim());
   if (trimmed.length === 0) return true;
   if (/^(?:https?:|git\+|file:|\.{1,2}\/|\/)/i.test(trimmed)) return true;
 
   const registry = canonicalRegistryPackageSpec(trimmed);
   if (registry !== null) {
     if (registry.version === null) return false;
-    return EXACT_REGISTRY_VERSION.test(registry.version.replace(/^=?v?/, ''));
+    return EXACT_REGISTRY_VERSION.test(registry.version.replace(/^[=v]+/, ''));
   }
 
   let version;
