@@ -254,7 +254,7 @@ test('stays fast: a very long path in uses, which lowers no finding', async (t) 
   assert.deepEqual(await severities('./.github/actions/x'), [['.github/workflows/a.yml', false]]);
   assert.deepEqual(await severities('owner/repo@v1'), [['.github/workflows/a.yml', true]]);
   const start = process.cpuUsage();
-  for (const path of [`./${'../'.repeat(330_000)}x`, `owner/repo/${'../'.repeat(330_000)}x@v1`]) assert.deepEqual(await severities(path), [['.github/workflows/a.yml', false]]);
+  for (const path of [`./${'../'.repeat(330_000)}x`, `owner/repo/${'../'.repeat(330_000)}x@v1`, `owner/repo@${'v'.repeat(1_000_000)}`]) assert.deepEqual(await severities(path), [['.github/workflows/a.yml', false]]);
   const { user } = process.cpuUsage(start);
   assert.ok(user / 1000 < LIMIT_MS, `${user / 1000} ms`);
 });
