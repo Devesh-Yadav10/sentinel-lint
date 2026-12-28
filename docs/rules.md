@@ -1693,19 +1693,21 @@ That goes for every argument of `document.write` and for the `__html` of
 `dangerouslySetInnerHTML` too. One variable among the joined pieces or in a template
 is still reported, and so are `items.length`, a value from another variable, a prop,
 a copy of other HTML and the result of a sanitizer, because the rule cannot tell what
-they hold.
+they hold. A value from a variable stays reported through `=`, `+=`, `||=`, `??=`,
+chained assignments and assignments in brackets.
 
 `props.dangerouslySetInnerHTML` and its `__html` are ignored in a comparison with
 `==`, `!=`, `===` or `!==`, also behind `typeof`, as the whole condition in
-`if (props.dangerouslySetInnerHTML)`, and as an argument of `expect` or `assert`. An
+`if (props.dangerouslySetInnerHTML)`, and as the first argument of `expect` or `assert`. An
 optional property of a type, `dangerouslySetInnerHTML?:`, is ignored as well. Every
 other use is reported. Use `textContent`, an escaping template engine or a
 maintained sanitizer.
 
 In a test, a fixture or a benchmark that writes the whole value itself, the finding is a
-warning. This includes an HTML test page that joins an inline list of quoted strings
-with a quoted separator as the only argument of `document.write`. A variable in that
-list or as its separator keeps the error. See [Findings in tests](configuration.md#findings-in-tests).
+warning. In a plain `<script>` block on an HTML test page, this includes an inline
+list of quoted strings with a quoted separator as the only argument of
+`document.write`. A variable in that list or as its separator keeps the error. See
+[Findings in tests](configuration.md#findings-in-tests).
 
 ## repo/child-process-injection
 
@@ -1765,7 +1767,8 @@ address with a login or a query, a random looking value, a long number and four 
 words in a row are not harmless. A simple password under a name that says nothing about
 it, as in `COLOR=hunter`, cannot be told from a setting. When a
 line cannot be read, or a comment holds a value that may be a secret, the file is
-reported at its first setting.
+reported at its first harmless setting. A file with only empty values and placeholders
+is not reported.
 
 Example and sample files are also scanned. Empty values, `true` and `false`,
 obvious placeholders, local addresses such as `http://localhost:8080/api`,

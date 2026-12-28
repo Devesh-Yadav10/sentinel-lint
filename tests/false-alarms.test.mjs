@@ -191,6 +191,12 @@ test('a test page that joins only quoted strings in document.write gets a warnin
     page("['a', 'b'].join('' /* separator */)"),
     `<button onclick="document.write(['a&#39; + name + &#39;b'].join(''))">write</button>`,
     `<button data-x="<script>" onclick="document.write(['a&#39; + name + &#39;b'].join(''))">write</button>`,
+    `<script type="text/javascript">document.write(['a', 'b'].join(''))</script>`,
+    `<!--><button onclick="x--><script>document.write(['a&#39; + name + &#39;b'].join(''))</script>">w</button>`,
+    `<!---><script>document.write(['a&#39; + name + &#39;b'].join(''))</script>`,
+    `--!><script>document.write(['a&#39; + name + &#39;b'].join(''))</script>`,
+    `<svg><script>document.write(['a&#39; + name + &#39;b'].join(''))</script></svg>`,
+    `<math><script>document.write(['a&#39; + name + &#39;b'].join(''))</script></math>`,
     page("['a', 'b'].map(load).join('')"),
   ];
   for (const file of ['test/index.html', 'test/index.htm']) {
@@ -199,6 +205,8 @@ test('a test page that joins only quoted strings in document.write gets a warnin
     assert.deepEqual(await reportedLines(t, HTML, fixed, file, { config: { lowerTestFindings: false } }), allAs(fixed, 'error'));
   }
   assert.deepEqual(await reportedLines(t, HTML, fixed, 'index.html'), allAs(fixed, 'error'));
+  const ranges = await scanTree(t, { 'test/index.html': '<script>document.write([\'a\'].join(\'\'))</script>\n<script>document.write([\'b\'].join(\'\'))</script>\n' });
+  assert.deepEqual(byRule(ranges, HTML).map(({ severity }) => severity), ['warning', 'warning']);
   const script = ["document.write(['a', 'b'].join(''));"];
   assert.deepEqual(await reportedLines(t, HTML, script, 'test/a.js'), allAs(script, 'error'));
 });
@@ -242,6 +250,43 @@ test('a test that runs or writes text from outside stays an error', async (t) =>
     'const Page = ({ html }) => <p dangerouslySetInnerHTML={{ __html: html }} />;',
   ];
   assert.deepEqual(await reportedLines(t, HTML, writes, 'tests/app.test.jsx'), allAs(writes, 'error'));
+});
+
+test('a variable value stays reported through every assignment form', async (t) => {
+  const values = [
+    'html',
+    'html = other',
+    'html += other',
+    'html ||= other',
+    'html ??= other',
+    'html &&= other',
+    'html = done ? other : "x"',
+    'html += done ? other : "x"',
+    'html ||= done ? other : "x"',
+    'html ??= done ? other : "x"',
+    'html = other = outside',
+    'html = other = done ? other2 : "x"',
+    '([html] = [other])',
+    '([html] = [done ? other : "x"])',
+    '({ html } = { html: other })',
+    'html += done ? "</ul>" : ""',
+    'html ||= done ? "<b>" : ""',
+    'html ??= done ? "<b>" : ""',
+  ];
+  const lines = values.map((value) => `el.innerHTML = ${value};`);
+  for (const name of ['src/app.js', 'tests/app.test.js']) {
+    assert.deepEqual(await reportedLines(t, HTML, lines, name), allAs(lines, 'error'), name);
+  }
+  const calls = [
+    'document.write(out += debug ? "<pre>" : "");',
+    'el.innerHTML = cache[id] ||= ok ? "<b>" : "";',
+    'el.innerHTML = saved ??= ok ? "<b>" : "";',
+  ];
+  assert.deepEqual(await reportedLines(t, HTML, calls), allAs(calls, 'error'));
+  const jsx = ['const page = <p dangerouslySetInnerHTML={{ __html: html += ok ? "a" : "b" }} />;'];
+  assert.deepEqual(await reportedLines(t, HTML, jsx, 'src/app.jsx'), allAs(jsx, 'error'));
+  const evalLines = ['let code = "";\neval(code += debug ? ";debugger" : "");'];
+  assert.deepEqual(await reportedLines(t, EVAL, evalLines, 'tests/app.test.js'), allAs(evalLines, 'error'));
 });
 
 test('only a name that never holds anything but text from the test lowers a finding', async (t) => {
@@ -448,6 +493,7 @@ test('repo/dangerous-html-sink leaves fixed React HTML, types and assertions cle
     'send(ok ? props.dangerouslySetInnerHTML : "", 1);',
     'send({ html: ok ? dangerouslySetInnerHTML : "" });',
     'expect(render(props.dangerouslySetInnerHTML)).toBe("a");',
+    'assert.equal(html, head.props.dangerouslySetInnerHTML.__html);',
     'expected(props.dangerouslySetInnerHTML.__html);',
     'page.expect(props.dangerouslySetInnerHTML.__html);',
   ];
@@ -498,6 +544,8 @@ test('repo/committed-dotenv leaves a file with only harmless settings clean', as
     'GREETING="Hello World"\nHELLO=\u60a8\u597d\nREGION=eu-central-1',
     'DB_HOST=db.internal\nDB_URL=postgres://db:5432/app\nDATA_DIR=/var/lib/app',
     'PORT=3000\nAPI_KEY=\nAPI_TOKEN=your-token-here\nSECRET=<your secret>',
+    'DB_PASSWORD=\n# DB_PASSWORD=Winter24',
+    'DB_PASSWORD=\nAPI_TOKEN=',
     `PORT=3000\nGITHUB_TOKEN=ghp_1234567890${LETTERS}`,
     '# The port of the server, see https://example.com/a?b=c\nPORT=3000',
   ], '.env'), []);
@@ -551,6 +599,12 @@ test('the checks for harmless code stay fast on hostile files', async (t) => {
     'src/writes.js': fill('document.write("a", '),
     'src/props.js': fill('{ dangerouslySetInnerHTML: { __html: "a" + '),
     'src/declared.js': fill('eval(a, {'),
+    'page-comments.html': `<script>/*${fill('document.write(')}*/</script>`,
+    'page-properties.html': `<script>/*${fill('dangerouslySetInnerHTML ')}*/</script>`,
+    'page-templates.html': '<script>var s="' + fill('e.innerHTML=`${') + '";</script>',
+    'test/angles.html': `<script>document.write(['a'].join(''))</script>${fill('<')}`,
+    'test/ranges.html': '<script>' + fill("document.write(['a'].join(''));\n") + '</script>',
+    'test/scopes.js': fill("{const a='';}eval(a);\n"),
     'tests/words.js': `await 0;\n${Array.from({ length: 200 }, (_, line) => `a=${Array.from({ length: 200 }, (__, word) => `z${line * 200 + word}`).join('+')};\n`).join('')}${'eval(a);'.repeat(8000)}`,
     'tests/blocks.js': `let a = "b";\n${fill('[a,')}${' '.repeat(200_000)}${'eval(a);'.repeat(8000)}`,
     'tests/fixed.js': `${Array.from({ length: 3000 }, (_, index) => `const v${index} = ${index === 0 ? '"a"' : `v${index - 1} + "b"`};`).join('\n')}\n${Array.from({ length: 3000 }, (_, index) => `eval(v${index});`).join('')}`,

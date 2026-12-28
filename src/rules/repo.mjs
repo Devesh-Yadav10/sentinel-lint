@@ -377,7 +377,7 @@ const EXPRESSION_CONTINUATION = /(?:[.([`?=!<>+*/%&|^:-]|(?:in|instanceof|as|sat
 const NUMBER_FUNCTION_RE = /(?:Math\.(?!constructor)\w+|(?:Number\.)?parse(?:Int|Float)|Number)(?=\()/y;
 const NUMBER_METHODS = new Set(['toFixed', 'toPrecision', 'toExponential']);
 const CALLED_NAME_RE = /[A-Za-z_$][\w$]*/y;
-const MEMBER_RE = /\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)/y;
+const MEMBER_RE = /\s{0,100}(?:\?\.|\.)\s{0,100}([A-Za-z_$][\w$]*)/y;
 const FIXED_WORD_RE = /(?:undefined|true|false|NaN|Infinity|\d[\w.]*)(?![\w$])/y;
 const MAX_MEMBERS = 20;
 
@@ -418,18 +418,25 @@ function fixedNameEnd(code, start, isFixedName) {
 /** The offset after a template at `start` with only numbers and fixed names in its placeholders, or -1. */
 function numberTemplateEnd(code, start, isFixedName) {
   const skipBlanks = (index) => {
-    while (/\s/.test(code[index] ?? '')) index += 1;
+    const from = index;
+    while (/\s/.test(code[index] ?? '')) {
+      index += 1;
+      if (index - from > MAX_REGEXP_CALL_LENGTH) return -1;
+    }
     return index;
   };
   let index = skipBlanks(start + 1);
+  if (index === -1) return -1;
   while (code.startsWith('${', index)) {
     const from = skipBlanks(index + 2);
+    if (from === -1) return -1;
     let end = numberCallEnd(code, from);
     if (end === -1) end = fixedNameEnd(code, from, isFixedName);
     if (end === -1) return -1;
     index = skipBlanks(end);
-    if (code[index] !== '}') return -1;
+    if (index === -1 || code[index] !== '}') return -1;
     index = skipBlanks(index + 1);
+    if (index === -1) return -1;
   }
   return code[index] === '`' ? index + 1 : -1;
 }
@@ -453,9 +460,11 @@ function fixedPartEnd(text, start, getCode, isFixedName) {
 
   while (true) {
     let lineBreak = false;
+    const blankStart = index;
     while (index < text.length && /\s/.test(text[index])) {
       if (/[\r\n\u2028\u2029]/.test(text[index])) lineBreak = true;
       index += 1;
+      if (index - blankStart > MAX_REGEXP_CALL_LENGTH) return -1;
     }
     if (index >= text.length) return !expectOperand && stack.length === 1 ? index : -1;
 
@@ -521,6 +530,9 @@ function fixedPartEnd(text, start, getCode, isFixedName) {
   }
 }
 
+// An assignment in a condition can carry an earlier value into the result. Comparisons do not.
+const CONDITION_WRITE_RE = /\byield\b|(?:[-+*/%^&|]=|\*\*=|<<=|>>>=|>>=|&&=|\|\|=|\?\?=)/;
+
 /** The offset after the "?" of "condition ? a : b", or -1. The condition itself is never written. */
 function conditionEnd(code, start) {
   const limit = Math.min(code.length, start + MAX_REGEXP_CALL_LENGTH);
@@ -535,7 +547,7 @@ function conditionEnd(code, start) {
     else if (char === '?') {
       // "a?.b" and "a ?? b" are no condition. "yield a ? b : c" gives a value from outside.
       if (code[index + 1] === '.' || code[index + 1] === '?') index += 1;
-      else return /\byield\b/.test(code.slice(start, index)) ? -1 : index + 1;
+      else return CONDITION_WRITE_RE.test(code.slice(start, index)) ? -1 : index + 1;
     } else if (';,:'.includes(char)) return -1;
     // The next line can be the next statement.
     else if (/[\r\n\u2028\u2029]/.test(char) && !/^\s*\?(?![.?])/.test(code.slice(index, index + LOOK_AROUND))) return -1;
@@ -580,6 +592,9 @@ function hasFixedArguments(text, start, getCode, isFixedName) {
 const QUOTED_HTML = `(?=["'])${PLAIN_HTML_STRING.source}`;
 const JOINED_HTML_RE = new RegExp(String.raw`^\s*\[\s*${QUOTED_HTML}(?:\s*,\s*${QUOTED_HTML})*\s*\]\.join\(\s*${QUOTED_HTML}\s*\)\s*\)`);
 const HTML_RAW_TEXT = new Set(['iframe', 'noembed', 'noframes', 'noscript', 'style', 'textarea', 'title', 'xmp']);
+// Malformed comments and foreign content can give a script a different meaning in a browser.
+const UNSAFE_HTML_CONTEXT_RE = /<!-->|<!--->|--!>|<(?:svg|math)(?=[\s/>])/i;
+const DOCTYPE_RE = /<!DOCTYPE\s+html\s*>/iy;
 
 /**
  * Ranges inside literal <script> elements. This is deliberately not a complete HTML
@@ -588,6 +603,7 @@ const HTML_RAW_TEXT = new Set(['iframe', 'noembed', 'noframes', 'noscript', 'sty
  * skipped rather than mistaken for script elements.
  */
 function plainScriptRanges(text) {
+  if (UNSAFE_HTML_CONTEXT_RE.test(text)) return [];
   const ranges = [];
   let at = 0;
   let open = null;
@@ -628,7 +644,13 @@ function plainScriptRanges(text) {
       if (found === null) return [];
       const tag = readTag(found.index);
       if (tag === null || tag.valid === false || !tag.closing || tag.name !== open.name) return [];
-      if (open.plain) ranges.push({ from: open.from, to: found.index });
+      if (open.plain) {
+        // Only the text before the first markup can contain the literal-list exception.
+        // Truncating here keeps the ranges disjoint for a binary search later.
+        const markup = text.slice(open.from, found.index).search(/[<>]/);
+        const to = markup === -1 ? found.index : open.from + markup;
+        if (to > open.from) ranges.push({ from: open.from, to });
+      }
       at = tag.end;
       open = null;
       continue;
@@ -642,9 +664,9 @@ function plainScriptRanges(text) {
       at = end + 3;
       continue;
     }
-    const doctypeEnd = text.indexOf('>', start);
-    if (doctypeEnd !== -1 && /^<!DOCTYPE\s+html\s*>$/i.test(text.slice(start, doctypeEnd + 1))) {
-      at = doctypeEnd + 1;
+    DOCTYPE_RE.lastIndex = start;
+    if (DOCTYPE_RE.test(text)) {
+      at = DOCTYPE_RE.lastIndex;
       continue;
     }
     const tag = readTag(start);
@@ -664,8 +686,22 @@ function plainScriptRanges(text) {
   return open === null ? ranges : [];
 }
 
+/** True when `start` is in one of the disjoint plain-script ranges. */
+function inScriptRanges(ranges, start) {
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const { from, to } = ranges[middle];
+    if (start < from) high = middle - 1;
+    else if (start >= to) low = middle + 1;
+    else return true;
+  }
+  return false;
+}
+
 // "dangerouslySetInnerHTML={{ __html:", the same as a property, and the property alone.
-const HTML_PROP_RE = /\s*(?:=\s*\{|:)\s*(?:(\{)\s*(?:__html|"__html"|'__html')\s*:)?/y;
+const HTML_PROP_RE = /\s{0,100}(?:=\s{0,100}\{|:)\s{0,100}(?:(\{)\s{0,100}(?:__html|"__html"|'__html')\s{0,100}:)?/y;
 
 /** True when the React property between `start` and `end` is a type, or gets fixed HTML or nothing. */
 function isFixedHtmlProp(text, start, end, getCode, isFixedName) {
@@ -787,9 +823,7 @@ const dangerousHtmlSink = defineRule({
           scriptRanges ??= plainScriptRanges(ctx.text);
           // An event attribute can turn a character reference into a quote. Only a
           // parsed script range, with no markup before the call, can lower this finding.
-          return scriptRanges.some(
-            ({ from, to }) => from <= start && start < to && !/[<>]/.test(ctx.text.slice(from, start)),
-          );
+          return inScriptRanges(scriptRanges, start);
         },
       },
     ];

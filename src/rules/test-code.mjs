@@ -98,7 +98,14 @@ function fixedNameCheck(code, isFixedValue) {
       if (steps > MAX_STEPS) return [];
     }
     if (!values.every((value) => isFixedValue(value, isFixedName))) return [];
-    const scopes = declared.map((from) => ({ from, to: endOfBlock(from) }));
+    const scopes = [];
+    for (const from of declared) {
+      // A nested declaration is already covered by the containing scope. Do not
+      // read that same block again for every declaration in a large test file.
+      const previous = scopes.at(-1);
+      if (previous !== undefined && from < previous.to) continue;
+      scopes.push({ from, to: endOfBlock(from) });
+    }
     return steps > MAX_STEPS ? [] : scopes;
   }
 
@@ -110,7 +117,17 @@ function fixedNameCheck(code, isFixedValue) {
       known.set(name, []);
       known.set(name, findScopes(name));
     }
-    return known.get(name).some(({ from, to }) => from < index && index < to);
+    const scopes = known.get(name);
+    let low = 0;
+    let high = scopes.length - 1;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      const { from, to } = scopes[middle];
+      if (index <= from) high = middle - 1;
+      else if (index >= to) low = middle + 1;
+      else return true;
+    }
+    return false;
   }
   return isFixedName;
 }

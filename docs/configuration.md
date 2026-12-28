@@ -78,8 +78,10 @@ a condition. In a plain `<script>` block on an HTML test page, a call such as
 `document.write(["a", "b"].join(""))` also gets a warning when every item and the
 separator are quoted strings in the call. Values from the network, a file, an artifact
 or a message stay errors. So do parameters, imports, `var`, stored lists, objects,
-properties and unknown call results. In `.html`, `.htm`, `.vue` and `.svelte` files
-only text in the call itself counts.
+properties and unknown call results. An assignment that can carry an earlier variable
+value also stays an error, including `+=`, `||=`, `??=`, chained assignments and
+assignments in brackets. In `.html`, `.htm`, `.vue` and `.svelte` files only text in
+the call itself counts.
 
 `--fail-on` compares the severity in the report. On the command line the default is
 `warning`, so such a finding fails a build like before. With `--fail-on error` it does not.
