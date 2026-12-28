@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,6 +114,26 @@ test('a killed MCP server fails the run instead of looking successful', async (t
   } finally {
     await session.close().catch(() => {});
   }
+});
+
+test('the git settings of the computer do not reach the sample repository', async (t) => {
+  const other = await mkdtemp(path.join(os.tmpdir(), 'agent-sdk-git-settings-'));
+  const config = path.join(other, 'config');
+  await writeFile(config, '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = no-such-program\n');
+  const settings = { GIT_CONFIG_GLOBAL: config, GIT_DIR: path.join(other, 'other.git') };
+  const before = Object.fromEntries(Object.keys(settings).map((name) => [name, process.env[name]]));
+  t.after(async () => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(other, { recursive: true, force: true });
+  });
+  Object.assign(process.env, settings);
+
+  const root = await sample(t);
+  assert.ok(existsSync(path.join(root, '.git', 'refs', 'heads', 'main')), 'the commit is in the sample repository');
+  assert.equal(existsSync(settings.GIT_DIR), false);
 });
 
 test('the offline command removes its temporary repository', async () => {
