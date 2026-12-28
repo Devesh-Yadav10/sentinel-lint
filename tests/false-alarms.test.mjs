@@ -366,7 +366,7 @@ test('only a name that never holds anything but text from the test lowers a find
   assert.deepEqual(await reportedLines(t, EVAL, kept, 'tests/app.test.js'), allAs(kept, 'error'));
   const typed = ['const code = "a";\nconst run = (a: { b: string; c: string }, code: string): void => eval(code);', 'const code = "a";\nfunction run(code?: string) { eval(code); }'];
   assert.deepEqual(await reportedLines(t, EVAL, typed, 'tests/app.test.ts'), allAs(typed, 'error'));
-  const wrapped = ['code! = load();', '(code as any) = load();', '(<any>code) = load();', '(code as Record<string, any>) = load();', '(code as{ a: string }) = load();', '((code!) satisfies string) = load();', `(code${' '.repeat(40)}as${' '.repeat(40)}any) = load();`].map((line) => `let code = "a";\n${line}\neval(code);`);
+  const wrapped = ['code! = load();', '(code as any) = load();', '(<any>code) = load();', '(code as Record<string, any>) = load();', '(code as{ a: string }) = load();', '((code!) satisfies string) = load();', 'for (code! of load()) run();', 'for await (code as any of load()) run();', `(code${' '.repeat(40)}as${' '.repeat(40)}any) = load();`].map((line) => `let code = "a";\n${line}\neval(code);`);
   assert.deepEqual(await reportedLines(t, EVAL, wrapped, 'tests/app.test.ts'), allAs(wrapped, 'error'));
   const html = ['const html = "<p>";\nconst a = <p dangerouslySetInnerHTML={{ __html: html }} />;', 'const html = "<p>";\ndocument.write(html, "a");'];
   assert.deepEqual(await reportedLines(t, HTML, html, 'tests/app.test.jsx'), allAs(html, 'warning'));

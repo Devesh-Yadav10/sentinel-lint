@@ -16,6 +16,7 @@ const BINDING_WORDS = new Set(['function', 'class', 'import', 'as', 'var', 'enum
 const ASSIGNMENT_RE = /^(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])/;
 // "a as b" and "a satisfies b" in TypeScript.
 const TYPE_WORD_RE = /^(?:as|satisfies)(?![\w$])/;
+const LOOP_HEAD_RE = /(?<![\w$.])for(?:\s+await)?$/;
 const LOOP_OR_IMPORT_RE = /^(?:of|in|from)(?![\w$])/;
 // What may stand behind the bracket that closes a list of parameters, and behind a pattern
 // that takes a value apart.
@@ -111,6 +112,8 @@ function fixedNameCheck(code, isFixedValue) {
         if (ASSIGNMENT_RE.test(outside)) return [];
         let before = last - 1;
         while (before >= 0 && /\s/.test(code[before])) before -= 1;
+        // "for (a! of b)" and "for await (a as T of b)" give the name another value.
+        if (code[last] === '(' && LOOP_HEAD_RE.test(code.slice(Math.max(0, before - 30), before + 1))) return [];
         // In "f(a)" and "f(b, a)" the name is handed to a call, so the bracket does not wrap a target.
         const isArgument = code[last] === ',' || (code[last] === '(' && /[\w$)\]]/.test(code[before] ?? ' '));
         if (!isArgument && LOOP_OR_IMPORT_RE.test(outside)) return [];
