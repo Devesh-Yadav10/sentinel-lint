@@ -4548,12 +4548,14 @@ const PRINTS_TEXT = new Set(['cat', 'echo', 'grep', 'jq', 'printf']);
 const BACKGROUND_RE = /(?<![&<>|])&(?![&>])|\bcoproc\b/;
 
 // Files that hold notes or values and not code, and ways to run a file without its name.
-const NOTES_RE = /(?:^|\/)(?!CMakeLists\.txt$)[^/\0]*\w[^/\0]*\.(?:csv|log|md|txt)$/;
+const NOTES_RE = /(?:^|\/)(?!CMakeLists\.txt$)[^/\0]*\w[^/\0]*\.(?:csv|log|md|txt)$/i;
 const RUNNER_FILE_RE = /^\0(?:GITHUB_OUTPUT|GITHUB_STEP_SUMMARY)\0$/;
-const UNNAMED_FILES_RE = /\*|(?<!\$)\?|\b(?:find|ls|parallel|run-parts|xargs)\b/;
+const UNNAMED_FILES_RE = /\*|(?<!\$)\?|\[[^\[\]\s\0]+\]|(?<!\$)\{[^{},\s\0]*(?:,[^{},\s\0]*)+\}|\b(?:find|ls|parallel|run-parts|xargs)\b/;
+// `"$N.txt"` and `"$N".txt` can be any of these files.
+const VARIABLE_NOTES_RE = /\$(?:\{[^{}\s\0]+\}|\w+)["']?\.(?:csv|log|md|txt)\b/i;
 
 function countNames(text, counts) {
-  for (const [name] of text.matchAll(/\w+/g)) counts.set(name, (counts.get(name) ?? 0) + 1);
+  for (const [name] of text.toLowerCase().matchAll(/\w+/g)) counts.set(name, (counts.get(name) ?? 0) + 1);
 }
 
 /** Whether the script only ever writes to the file with this `fileKey`, so what is in it cannot run. */
@@ -4566,12 +4568,12 @@ function onlyWritten(name, commands, context) {
     for (const command of commands) for (const item of command) {
       if (item.type === 'redirection-target' && (item.operator === '>' || item.operator === '>>')) countNames(context.script.slice(item.word.start, item.word.end), written);
     }
-    context.writtenNames = { everywhere, written, unnamed: UNNAMED_FILES_RE.test(context.script) };
+    context.writtenNames = { everywhere, written, unnamed: UNNAMED_FILES_RE.test(context.script) || VARIABLE_NOTES_RE.test(context.script) };
   }
   const { everywhere, written, unnamed } = context.writtenNames;
   if (unnamed && !RUNNER_FILE_RE.test(name)) return false;
   // `N=build; bash "$N.txt"` names build.txt too, so the ending does not count.
-  const names = name.slice(name.lastIndexOf('/') + 1).replace(/\.\w+$/, '').match(/\w+/g) ?? [];
+  const names = name.slice(name.lastIndexOf('/') + 1).replace(/\.\w+$/, '').toLowerCase().match(/\w+/g) ?? [];
   return names.length > 0 && names.every((part) => everywhere.get(part) === written.get(part));
 }
 

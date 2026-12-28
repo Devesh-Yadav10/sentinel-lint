@@ -3545,6 +3545,35 @@ test('text with an ampersand that is only written down starts nothing in the bac
   assert.ok(run(later + ' > log.txt' + empty + '\nbash log.txt').length > 0);
 });
 
+test('a written notes file found by a glob, a variable ending or another case is still run', () => {
+  const run = (rest) => events('echo "$TAINTED" > fixture.sh\n' + rest + '\nbash fixture.sh');
+  const empty = '\n: > fixture.sh';
+  const later = `echo '(sleep 1; echo "$TAINTED" > fixture.sh) &'`;
+  for (const before of [
+    later + ' > log.txt\nfor f in [lc]og.txt; do bash "$f"; done',
+    later + ' > log.txt\nbash {l,c}og.txt',
+    later + ' > log.txt\ncat "$N.txt" | bash',
+    later + ' > log.txt\ncat "${N}.txt" | bash',
+    later + ' > log.txt\ncat "$N".txt | bash',
+    later + ' > log.txt\ncat "$N.TXT" | bash',
+    later + ' > log.txt\ncat "${N:-x}.txt" | bash',
+    later + ' > log.txt\ncat "$1.txt" | bash',
+    later + ' > notes.log\ncat "$N.log" | bash',
+    later + ' > log.txt\ncat "$N.md" | bash',
+    later + ' > log.txt\ncat "$N.csv" | bash',
+    later + ' > log.txt\nbash LOG.txt',
+    later + ' > LOG.txt\nbash log.txt',
+  ]) assert.ok(run(before + empty).length > 0, before);
+  for (const before of [
+    later + ' > log.txt\n[ -f x ]',
+    later + ' > log.txt\n{ echo x; }',
+    later + ' > log.txt\ncat "$N.sh" | bash',
+    later + ' > log.txt\ncat "${N}x.txt" | bash',
+    later + ' > LOG.TXT',
+    'echo "Find R&D" > log.txt',
+  ]) assert.deepEqual(run(before + empty), [], before);
+});
+
 test('an uncertain argument overwrite keeps previously tracked file contents', () => {
   for (const overwrite of [
     'echo "$(sed s/x/y/ fixture.sh)" > fixture.sh',
