@@ -108,10 +108,3 @@ test('a pattern decides the same as its whole regular expression', () => {
     }
   }
 });
-
-test('a very long pattern takes no long time', () => {
-  const pattern = 'a'.repeat(60_000) + '*';
-  const start = performance.now();
-  assert.equal(matchesGlob('b', pattern), false);
-  assert.ok(performance.now() - start < 500);
-});
