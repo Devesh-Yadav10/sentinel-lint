@@ -1850,11 +1850,14 @@ function importedCalls(masked, moduleName, functions) {
     if (module !== undefined && module !== moduleName) continue;
     const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
     for (const entry of entries) {
-      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      const imported = (module === undefined ? PYTHON_MODULE_NAME_RE : PYTHON_IMPORT_NAME_RE).exec(entry.trim());
       if (!imported) continue;
       const [, original, alias] = imported;
       if (module === undefined) {
         if (original === moduleName) moduleNames.add(alias ?? original);
+        else if (alias === undefined && original.split('.', 1)[0].trim() === moduleName) {
+          moduleNames.add(moduleName);
+        }
       } else {
         moduleNames.add(moduleName);
         if (original === '*') {

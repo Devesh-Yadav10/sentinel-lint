@@ -1425,9 +1425,13 @@ test('repo/python-os-system flags imported module and direct calls', async (t) =
     'direct.py': 'from os import (\n  system as execute,\n)\nexecute(cmd)\n',
     'star.py': 'from os import *\nsystem(cmd)\n',
     'direct-name.py': 'from os import system\nsystem(cmd)\n',
+    'dotted.py': 'import os.path\nos.system(cmd)\n',
+    'dotted-list.py': 'import os.path, sys\nos.system(cmd)\n',
   });
   const findings = byRule(result, OS_SYSTEM_RULE);
-  assert.equal(findings.length, 6);
+  assert.equal(findings.length, 8);
+  assert.deepEqual(findings.filter(({ file }) => file.startsWith('dotted')).map(({ file, line }) => [file, line]).sort(),
+    [['dotted-list.py', 2], ['dotted.py', 2]]);
   assert.deepEqual(findings.filter((finding) => finding.file === 'module.py')
     .map(({ line, column }) => [line, column]), [[2, 1], [4, 3]]);
   assert.match(findings[0].message, /command injection/);
@@ -1446,6 +1450,8 @@ test('repo/python-os-system ignores clean inputs and near misses', async (t) => 
     'other.py': 'from helpers import system\nsystem(cmd)\n',
     'relative.py': 'from .os import system\nsystem(cmd)\n',
     'alias.py': 'import os as operating\nos.system(cmd)\n',
+    'dotted-alias.py': 'import os.path as p\nos.system(cmd)\n',
+    'other-root.py': 'import other.os\nos.system(cmd)\n',
     'other.txt': 'import os\nos.system(cmd)\n',
   });
   assert.equal(byRule(result, OS_SYSTEM_RULE).length, 0);
