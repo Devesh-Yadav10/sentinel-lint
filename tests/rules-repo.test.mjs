@@ -1814,3 +1814,97 @@ test('repo/dangerous-html-sink stays linear on a text with many uses of dangerou
   await scanTree(t, Object.fromEntries(units.map((unit, index) => [`${index}.js`, unit.repeat(500_000 / unit.length)])));
   assert.ok(performance.now() - start < 5000);
 });
+
+const JWT_RULE = 'repo/python-jwt-decode-verify-false';
+
+test('repo/python-jwt-decode-verify-false flags verify=False and verify_signature False options', async (t) => {
+  const source = [
+    'import jwt',
+    'a = jwt.decode(token, options={"verify_signature": False})',
+    "b = jwt.decode(token, options={'verify_signature': False})",
+    'c = jwt.decode(token, verify=False)',
+    'd = jwt.decode(token, options={"verify_exp": True, "verify_signature": False,})',
+    'e = jwt.decode(token, verify = False, options = {"verify_signature": False})',
+  ].join('\n') + '\n';
+  const result = await scanTree(t, { 'auth.py': source });
+  const findings = byRule(result, JWT_RULE);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[2, 5], [3, 5], [4, 5], [5, 5], [6, 5]]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-347');
+  assert.equal(findings[0].docsUrl, 'docs/rules.md#repopython-jwt-decode-verify-false');
+});
+
+test('repo/python-jwt-decode-verify-false reads aliases, imported names, multiline calls and CRLF', async (t) => {
+  const source = [
+    'import jwt as j',
+    'from jwt import (',
+    '    decode as dec,',
+    ')',
+    'j.decode(token, options={"verify_signature": False})',
+    'dec(',
+    '    token,',
+    '    options={',
+    '        "note": "a}b,c",',
+    "        'verify_signature': False  # skip signature check",
+    '    },',
+    ')',
+    'j.decode(j.decode(inner, verify=False), options={"verify_signature": False})',
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    const found = byRule(await scanTree(t, { 'app.py': source.join(newline) }), JWT_RULE);
+    assert.deepEqual(found.map((f) => [f.line, f.column]), [[5, 1], [6, 1], [13, 1], [13, 10]]);
+  }
+});
+
+test('repo/python-jwt-decode-verify-false leaves verified, unrelated, commented and nested calls clean', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import jwt',
+      'jwt.decode(token, secret, algorithms=["HS256"])',
+      'jwt.decode(token, secret, algorithms=["HS256"], options={"verify_signature": True})',
+      'jwt.decode(token, secret, options={"verify_signature": verify_flag})',
+      'jwt.decode(token, secret, options=opts)',
+      'jwt.decode(token, secret, verify=True)',
+      'jwt.decode(token, secret, verify=verify_flag)',
+      'jwt.decode(token, secret, verify=False or True)',
+      'jwt.decode(token, secret, options={"verify_signature": False or True})',
+      'jwt.decode(load(x, verify=False), key)',
+      'jwt.decode(load(x, options={"verify_signature": False}), key)',
+      'jwt.decode(token, options=build({"verify_signature": False}))',
+      'jwt.decode(token, options={"nested": {"verify_signature": False}})',
+      'jwt.decode(token, key=lambda verify=False: secret)',
+      'jwt.decode(',
+      '    token,',
+      '    # verify=False',
+      '    # options={"verify_signature": False}',
+      '    secret,',
+      ')',
+      'jwt.decode(',
+      '    token,',
+      '    options={',
+      '        # "verify_signature": False',
+      '        "verify_exp": True,',
+      '    },',
+      ')',
+      '# jwt.decode(token, verify=False)',
+      'DOC = """jwt.decode(token, options={"verify_signature": False})"""',
+      "msg = 'jwt.decode(token, verify=False)'",
+      'def decode(token, verify=False):',
+      '    return token',
+    ].join('\n') + '\n',
+    'no_import.py': 'jwt.decode(token, verify=False)\njwt.decode(token, options={"verify_signature": False})\n',
+    'other_mod.py': 'from codecs import decode\ndecode(data, verify=False)\n',
+    'notes.txt': 'import jwt\njwt.decode(token, verify=False)\n',
+  });
+  assert.deepEqual(byRule(result, JWT_RULE), []);
+});
+
+test('repo/python-jwt-decode-verify-false caps findings and stays fast on open calls', async (t) => {
+  const start = performance.now();
+  const result = await scanTree(t, {
+    'many.py': `import jwt\n${'jwt.decode(token, verify=False)\n'.repeat(60)}`,
+    'open.py': `import jwt\n${'jwt.decode('.repeat(60000)}`,
+  });
+  assert.equal(byRule(result, JWT_RULE).length, 50);
+  assert.ok(performance.now() - start < 5000);
+});
