@@ -178,7 +178,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`repo/python-hashlib-weak-hash`](docs/rules.md#repopython-hashlib-weak-hash) | warning | Python `hashlib` call with MD5 or SHA-1 |
 | [`repo/python-ssl-unverified-context`](docs/rules.md#repopython-ssl-unverified-context) | error | Python `ssl._create_unverified_context` disables certificate verification |
 | [`repo/python-verify-false`](docs/rules.md#repopython-verify-false) | error | Python `requests` or `httpx` call with `verify=False` |
-| [`repo/python-jwt-decode-verify-false`](docs/rules.md#repopython-jwt-decode-verify-false) | error | Python PyJWT `jwt.decode` disables signature verification |
+| [`repo/python-jwt-decode-verify-false`](docs/rules.md#repopython-jwt-decode-verify-false) | error | Python PyJWT `jwt.decode` told to skip the signature check |
 | [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script) | error | Install lifecycle script runs risky command |
 | [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency) | warning | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand |
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |

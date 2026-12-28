@@ -2246,7 +2246,7 @@ function jwtDecodeVerifyFalseCalls(masked, text, onLimit) {
 
 const pythonJwtDecodeVerifyFalse = defineRule({
   id: 'repo/python-jwt-decode-verify-false',
-  title: 'Python PyJWT decode disables signature verification',
+  title: 'Python PyJWT decode told to skip the signature check',
   category: 'repo',
   severity: 'error',
   cwe: 'CWE-347',

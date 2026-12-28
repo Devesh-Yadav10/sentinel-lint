@@ -2226,9 +2226,9 @@ Imported names such as `import jwt as j`, `from jwt import decode` and
 nested calls such as `jwt.decode(load(x, verify=False), key)` are ignored.
 
 Not covered: `options=dict(verify_signature=False)`, options passed by position
-or in parentheses, a key joined from several strings, calls inside an f-string,
-values passed through a variable such as `options=opts` or `verify=flag`,
-`**kwargs`, `jwt.decode_complete` and `jwt.PyJWT().decode`.
+or in parentheses, a key that is joined, escaped or an f-string, calls inside an
+f-string, values passed through a variable such as `options=opts` or
+`verify=flag`, `**kwargs`, `jwt.decode_complete` and `jwt.PyJWT().decode`.
 
 ## supply-chain/lifecycle-script
 
