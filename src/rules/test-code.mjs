@@ -14,15 +14,23 @@ const WORD_BEFORE_RE = /(?<![\w$.])[a-z]+$/;
 // "import a", "import { b as a }", "function a", "class a" and what TypeScript declares.
 const BINDING_WORDS = new Set(['function', 'class', 'import', 'as', 'var', 'enum', 'type', 'interface', 'namespace', 'module']);
 const ASSIGNMENT_RE = /^(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])/;
-// "a as b" and "a satisfies b" in TypeScript.
-const TYPE_WORD_RE = /^(?:as|satisfies)(?![\w$])/;
-const LOOP_HEAD_RE = /(?<![\w$.])for(?:\s+await)?$/;
+const WORD_RE = /[\w$\u200c\u200d]+/y;
+// Words of a type or an expression that another word can follow. Everywhere else a word behind
+// a word or a closed bracket starts the next statement.
+const JOINING_WORDS = new Set(['as', 'satisfies', 'keyof', 'typeof', 'readonly', 'infer', 'unique', 'extends', 'is', 'asserts', 'abstract',
+  'new', 'import', 'instanceof', 'await', 'void', 'delete']);
+// Before "(" these are no function, so in "return (a) = b" the brackets hold a target.
+const NO_CALL_RE = /(?<![\w$.])(?:return|else|do|case|yield|throw|void|typeof|await|in|of|for|delete|default|extends|instanceof|as|satisfies|let|const|var)$/;
 const LOOP_OR_IMPORT_RE = /^(?:of|in|from)(?![\w$])/;
 // What may stand behind the bracket that closes a list of parameters, and behind a pattern
 // that takes a value apart.
 const BEHIND_PARAMETERS_RE = /^(?:=>|[{:])/;
 const BEHIND_PATTERN_RE = /^(?:=(?!=)|(?:of|in|from)(?![\w$]))/;
+// Also "[a = b] as T = c" and "[a = b]! = c".
+const BEHIND_DEFAULT_RE = /^(?:=(?!=)|!(?!=)|(?:of|in|from|as|satisfies)(?![\w$]))/;
 const LOOK_AHEAD = 10;
+// The longest rest of a statement that is read behind a name.
+const MAX_STATEMENT = 2000;
 // For one file, so that a scan stays fast. Behind a limit a name counts as unknown.
 const MAX_NAMES = 200;
 const MAX_STEPS = 4_000_000;
@@ -65,30 +73,64 @@ function fixedNameCheck(code, isFixedValue) {
   }
 
   /** True when a name that ends before `from` may be a parameter, or stand in a pattern such as "{ a } = b". */
-  function isInPattern(from) {
+  function isInPattern(from, behindPattern = BEHIND_PATTERN_RE) {
     for (let end = endOfBlock(from, true); end !== -1; end = endOfBlock(end + 1, true)) {
       const next = skipBlanks(end + 1);
       const behind = code.slice(next, next + LOOK_AHEAD);
       if (code[end] === ')') return BEHIND_PARAMETERS_RE.test(behind);
-      if (BEHIND_PATTERN_RE.test(behind)) return true;
+      if (behindPattern.test(behind)) return true;
     }
     return false;
   }
 
-  /** The offset behind brackets and types around a name, such as "(a) = b", "a! = b" and "(a as any) += b". */
-  function skipWrapping(from) {
-    let at = from;
-    while (steps <= MAX_STEPS) {
-      if (code[at] === ')' || (code[at] === '!' && code[at + 1] !== '=')) at += 1;
-      else if (TYPE_WORD_RE.test(code.slice(at, at + LOOK_AHEAD))) {
-        const end = endOfBlock(at, true);
-        if (code[end] !== ')') return at;
-        at = end + 1;
-      } else return at;
+  /**
+   * True when the rest of the statement behind a name may give it a value, in any spelling: "(a) = b",
+   * "a as T = b", "[(a = 1)] = b", "for (a! of b)". It does not try to understand the target. An "=" in
+   * brackets that open behind the name is left out, and so is a comparison.
+   */
+  function mayBeTarget(from) {
+    let before = 'word';
+    let index = from;
+    while (true) {
+      index = skipBlanks(index);
+      if (index >= code.length) return false;
+      if (index - from > MAX_STATEMENT || steps > MAX_STEPS) return true;
       steps += 1;
-      at = skipBlanks(at);
+      const char = code[index];
+      if (char === ';') return false;
+      if (NAME_CHAR_RE.test(char)) {
+        WORD_RE.lastIndex = index;
+        const word = WORD_RE.exec(code)?.[0] ?? char;
+        if (word === 'of' || word === 'in') return true;
+        if (before === 'word' && !JOINING_WORDS.has(word)) return false;
+        before = JOINING_WORDS.has(word) ? 'joining' : 'word';
+        index += word.length;
+        continue;
+      }
+      if (char === '=') {
+        if (code[index + 1] === '>') index += 1;
+        else if (code[index + 1] === '=') while (code[index + 1] === '=') index += 1;
+        else if (code[index - 1] !== '!' && (code[index - 1] !== '<' || code[index - 2] === '<')) return true;
+      } else if (char === '(' || char === '[' || char === '{') {
+        index = endOfBlock(index + 1);
+      }
+      before = ')]}'.includes(code[index] ?? ';') ? 'word' : 'sign';
+      index += 1;
     }
-    return at;
+  }
+
+  /** True for "f(a)", "f(a, b)" and "f(b, a)": the name is handed to a call. */
+  function isArgument(last, next) {
+    if (code[last] === ',') return code[next] === ')';
+    if (code[last] !== '(') return false;
+    let before = last - 1;
+    while (before >= 0 && /\s/.test(code[before])) before -= 1;
+    if (!/[\w$)\]]/.test(code[before] ?? ' ') || NO_CALL_RE.test(code.slice(Math.max(0, before - 20), before + 1))) return false;
+    if (code[next] === ',') return true;
+    if (code[next] !== ')') return false;
+    // In "if (a) (b) = c" the last brackets hold a target.
+    const behind = skipBlanks(next + 1);
+    return code[before] !== ')' || !/^(?:[!=)]|\W?\W?\W?=|as|satisfies)/.test(code.slice(behind, behind + LOOK_AHEAD));
   }
 
   /** The blocks where the name holds fixed text, or none. */
@@ -106,26 +148,14 @@ function fixedNameCheck(code, isFixedValue) {
       const word = WORD_BEFORE_RE.exec(code.slice(Math.max(0, last - 20), last + 1))?.[0];
       const next = skipBlanks(end);
       const behind = code.slice(next, next + LOOK_AHEAD);
-      const wrapped = skipWrapping(next);
-      if (wrapped !== next) {
-        const outside = code.slice(wrapped, wrapped + LOOK_AHEAD);
-        if (ASSIGNMENT_RE.test(outside)) return [];
-        let before = last - 1;
-        while (before >= 0 && /\s/.test(code[before])) before -= 1;
-        // "for (a! of b)" and "for await (a as T of b)" give the name another value.
-        if (code[last] === '(' && LOOP_HEAD_RE.test(code.slice(Math.max(0, before - 30), before + 1))) return [];
-        // In "f(a)" and "f(b, a)" the name is handed to a call, so the bracket does not wrap a target.
-        const isArgument = code[last] === ',' || (code[last] === '(' && /[\w$)\]]/.test(code[before] ?? ' '));
-        if (!isArgument && LOOP_OR_IMPORT_RE.test(outside)) return [];
-        if (!isArgument && ',]}'.includes(outside[0] ?? ';') && isInPattern(wrapped)) return [];
-      }
       if (BINDING_WORDS.has(word) || code[last] === '*' || behind.startsWith('=>') || LOOP_OR_IMPORT_RE.test(behind)) return [];
       const assignment = ASSIGNMENT_RE.exec(behind)?.[0];
       if (word === 'const' || word === 'let') {
         if (assignment !== '=') return [];
         declared.push(next + 1);
-      } else if (assignment !== undefined && assignment !== '=' && assignment !== '+=') return [];
-      else if (isInPattern(next)) return [];
+      } else if (assignment === undefined) {
+        if (isInPattern(next) || (!isArgument(last, next) && mayBeTarget(next))) return [];
+      } else if ((assignment !== '=' && assignment !== '+=') || code[last] === '(' || isInPattern(next, BEHIND_DEFAULT_RE)) return [];
       if (assignment !== undefined) values.push(next + assignment.length);
       if (steps > MAX_STEPS) return [];
     }
