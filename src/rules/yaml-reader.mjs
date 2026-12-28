@@ -46,7 +46,8 @@ const DOUBLE_QUOTED_ESCAPES = new Map([
 ]);
 
 function isBreakCode(code) {
-  return code === 10 || code === 13 || code === 0x85 || code === 0x2028 || code === 0x2029;
+  // YAML 1.2 keeps NEL and the Unicode line and paragraph separators as text.
+  return code === 10 || code === 13;
 }
 
 function isBlankCode(code) {
@@ -244,8 +245,8 @@ export function readYaml(input, options = {}) {
   let retryBudget = size + 50000;
   // Scalars with their runs, sequences and mappings that were made: a measure for the memory of the tree.
   let nodes = 0;
-  let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  let lineStart = pos;
+  let pos = 0;
+  let lineStart = 0;
   let depth = 0;
 
   function fail(message, offset) {
@@ -320,8 +321,10 @@ export function readYaml(input, options = {}) {
     if (properties.tag !== null) node.tag = properties.tag;
     if (properties.anchor !== null) {
       node.anchor = properties.anchor;
-      byName.set(properties.anchor, node);
-      anchors.push({ name: properties.anchor, node, offset: properties.offset, ...position(properties.offset) });
+      const anchor = { name: properties.anchor, node, offset: properties.offset, ...position(properties.offset) };
+      anchors.push(anchor);
+      // A collection finishes after its children. A later anchor inside it wins.
+      if ((byName.get(anchor.name)?.offset ?? -1) < anchor.offset) byName.set(anchor.name, anchor);
     }
     return node;
   }
@@ -377,7 +380,7 @@ export function readYaml(input, options = {}) {
     return {
       kind: 'alias',
       name,
-      target: byName.get(name) ?? null,
+      target: byName.get(name)?.node ?? null,
       fallback: finishScalar('plain', builder, start, end),
       start,
       end,
@@ -563,7 +566,7 @@ export function readYaml(input, options = {}) {
 
   /** Header of a literal or folded block, or null when this is ordinary text. */
   function blockHeader() {
-    const match = /^[|>](?:([+-])([1-9])?|([1-9])([+-])?)?(?=[ \t\r\n\u0085\u2028\u2029]|$)/.exec(text.slice(pos, pos + 4));
+    const match = /^[|>](?:([+-])([1-9])?|([1-9])([+-])?)?(?=[ \t\r\n]|$)/.exec(text.slice(pos, pos + 4));
     if (match === null) return null;
     let index = pos + match[0].length;
     while (index < size && isBlankCode(text.charCodeAt(index))) index += 1;
@@ -626,7 +629,8 @@ export function readYaml(input, options = {}) {
         takeBreak();
       }
     }
-    if (header.chomp !== '-' && leading !== null) builder.add('\n', leading, false);
+    // Clip and keep terminate the last content line even at end of input.
+    if (header.chomp !== '-' && builder.length > 0) builder.add('\n', leading ?? contentEnd, false);
     if (header.chomp === '+') for (const offset of trailing) builder.add('\n', offset, false);
     return finishScalar(header.folded ? 'folded' : 'literal', builder, start, contentEnd);
   }
@@ -914,11 +918,17 @@ export function readYaml(input, options = {}) {
   while (pos < size) {
     skipToToken();
     if (pos >= size) break;
+    if (pos === lineStart && text.charCodeAt(pos) === 0xfeff) {
+      pos += 1;
+      lineStart = pos;
+      continue;
+    }
     if (pos === lineStart && text[pos] === '%') {
       skipLine();
       continue;
     }
     if (atMarker()) {
+      byName.clear();
       const opens = text[pos] === '-';
       pos += 3;
       continued = false;
