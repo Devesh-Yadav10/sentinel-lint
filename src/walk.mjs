@@ -62,7 +62,8 @@ const GITHUB_SKIP_DIRS = new Set(['.git', 'node_modules']);
 // A build folder is often source that holds Dockerfiles, and often output. Only
 // its Dockerfiles are read, so bundles and copied manifests stay out. Folders in
 // it that are too deep or cannot be listed are left out without a diagnostic, or
-// ordinary output would make a scan incomplete.
+// ordinary output would make a scan incomplete. Too many open files are no fault of
+// the folder, so that is reported.
 const DOCKERFILE_ONLY_DIR = 'build';
 // Read early as well, or a file limit would report a policy that exists as missing.
 const POLICY_FILE = /^(?:\.github\/|docs\/)?security\.md$/i;
@@ -317,10 +318,19 @@ export async function walkRepository(root, options = {}) {
   const stack = [{ directory: resolvedTarget, depth: 0, dockerfilesOnly: false }];
   let entryCount = 0;
   const list = async (directory) => ({ entries: await fs.readdir(directory, { withFileTypes: true }) });
+  // The listings that have started and are not done. Waiting for the whole stack instead
+  // would take minutes when very many folders cannot be listed.
+  const reading = new Set();
+  function startList(directory) {
+    const listing = settle(list(directory));
+    reading.add(listing);
+    listing.then(() => reading.delete(listing));
+    return listing;
+  }
 
   while (stack.length > 0) {
     // The next folders are listed already while this one is looked at, in the same order as before.
-    for (const next of stack.slice(isShort ? -1 : -READ_AHEAD_FOLDERS)) if (next.depth <= maxDepth) next.listing ??= settle(list(next.directory));
+    for (const next of stack.slice(isShort ? -1 : -READ_AHEAD_FOLDERS)) if (next.depth <= maxDepth) next.listing ??= startList(next.directory);
     const { directory, depth, dockerfilesOnly, listing } = stack.pop();
     const relativeDirectory = toPosix(path.relative(resolvedRoot, directory));
     if (depth > maxDepth) {
@@ -338,11 +348,11 @@ export async function walkRepository(root, options = {}) {
     let { entries, error } = await listing;
     if (error !== undefined) {
       isShort ||= isTooManyOpen(error);
-      await Promise.all(stack.map((next) => next.listing));
+      await Promise.all(reading);
       ({ entries, error } = await settle(patiently(() => list(directory))));
     }
     if (error !== undefined) {
-      if (dockerfilesOnly) {
+      if (dockerfilesOnly && !isTooManyOpen(error)) {
         stats.ignoredSkipped += 1;
         continue;
       }
@@ -418,7 +428,7 @@ export async function walkRepository(root, options = {}) {
   }
 
   // After the entry limit some are left.
-  await Promise.all(stack.map((next) => next.listing));
+  await Promise.all(reading);
 
   candidates.sort((left, right) => Number(right.first) - Number(left.first) || compareStrings(left.relative, right.relative));
   let textBytes = 0;

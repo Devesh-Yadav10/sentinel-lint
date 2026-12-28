@@ -260,11 +260,47 @@ for (const name of ['readFile', 'readdir']) {
   });
 }
 
-/** Every call fails with this code, and no time passes in a wait. */
-function failAll(t, name, code) {
+for (const [name, first, others] of [['readFile', `${path.sep}f00.txt`, /[\\/]f(?:3[2-9]|[45]\d)\.txt$/], ['readdir', `${path.sep}d59`, /[\\/]d(?:[0-3]\d|4[0-3])$/]]) {
+  test(`after one call without a free open file, one is read after the other: ${name}`, async (t) => {
+    // Files are read from the first to the last, folders from the last to the first. The calls that
+    // started before the failure is known are not looked at: 32 files or 16 folders.
+    const names = Array.from({ length: 60 }, (_, index) => String(index).padStart(2, '0'));
+    const root = await makeTree(t, Object.fromEntries(names.map((id) => [name === 'readFile' ? `f${id}.txt` : `d${id}/a.txt`, 'text\n'])));
+    const plain = await walkRepository(root);
+    const original = fs[name];
+    for (const failures of [0, 1]) {
+      const seen = { now: 0, most: 0, late: 0, failed: 0 };
+      const mock = t.mock.method(fs, name, async (file, ...args) => {
+        if (String(file).endsWith(first) && seen.failed < failures) {
+          seen.failed += 1;
+          throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+        }
+        seen.now += 1;
+        if (others.test(String(file))) {
+          seen.late += 1;
+          seen.most = Math.max(seen.most, seen.now);
+        }
+        await timers.setTimeout(2);
+        try {
+          return await original(file, ...args);
+        } finally {
+          seen.now -= 1;
+        }
+      });
+      assert.deepEqual(await walkRepository(root), plain);
+      mock.mock.restore();
+      assert.equal(seen.failed, failures);
+      assert.equal(seen.late, name === 'readFile' ? 28 : 44);
+      assert.equal(seen.most === 1, failures === 1, `${seen.most} at the same time with ${failures} failures`);
+    }
+  });
+}
+
+/** Every call for a path with this part fails with this code, and no time passes in a wait. */
+function failAll(t, name, code, part = 'late') {
   const original = fs[name];
   const seen = { waited: 0, longest: 0 };
-  t.mock.method(fs, name, (file, ...args) => (String(file).includes('late') ? Promise.reject(Object.assign(new Error(code), { code })) : original(file, ...args)));
+  t.mock.method(fs, name, (file, ...args) => (String(file).includes(part) ? Promise.reject(Object.assign(new Error(code), { code })) : original(file, ...args)));
   t.mock.method(timers, 'setTimeout', async (ms) => {
     seen.waited += ms;
     seen.longest = Math.max(seen.longest, ms);
@@ -293,6 +329,37 @@ test('a folder that never opens is reported after the same wait, another error a
   const denied = failAll(t, 'readdir', 'EACCES');
   assert.deepEqual((await walkRepository(root)).diagnostics, missing('EACCES'));
   assert.equal(denied.waited, 0);
+});
+
+test('a build folder is reported when too many files are open, and left out when it is closed', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a\n', 'build/Dockerfile': 'FROM a\n' });
+  const folder = `${path.sep}build`;
+  const seen = failAll(t, 'readdir', 'EMFILE', folder);
+  const walked = await walkRepository(root);
+  assert.deepEqual(walked.diagnostics, [{ code: 'unreadable-directory', message: 'could not read directory build: EMFILE', incomplete: true }]);
+  assert.equal(walked.workflowsRead, false);
+  assert.equal(seen.waited, 30_000);
+  t.mock.restoreAll();
+  failAll(t, 'readdir', 'EACCES', folder);
+  assert.deepEqual((await walkRepository(root)).diagnostics, []);
+});
+
+test('very many folders that cannot be listed do not make a walk slow', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a\n' });
+  const original = fs.readdir;
+  const folder = (name) => ({ name, isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false });
+  t.mock.method(fs, 'readdir', async (directory, ...args) => {
+    if (/late\d+$/.test(String(directory))) throw Object.assign(new Error('closed'), { code: 'EACCES' });
+    return [...(await original(directory, ...args)), ...Array.from({ length: 30_000 }, (_, index) => folder(`late${index}`))];
+  });
+  const start = performance.now();
+  const walked = await walkRepository(root);
+  const time = performance.now() - start;
+  assert.equal(walked.files.length, 1);
+  assert.equal(walked.diagnostics.length, 30_000);
+  assert.ok(walked.diagnostics.every(({ code }) => code === 'unreadable-directory'));
+  // With a time that grows by the square of the number this takes more than half a minute.
+  assert.ok(time < 15_000, `took ${Math.round(time)} ms`);
 });
 
 test('the search in folders that are left out waits for a free open file as well', async (t) => {
