@@ -1873,7 +1873,7 @@ function importedCalls(masked, moduleName, functions) {
 }
 
 const FIXED_PYTHON_STRING_ARGUMENT_RE =
-  /^\s*(?:[rRuUbB]|[bB][rR]|[rR][bB])?("""|'''|"|')\s*\1\s*,?\s*$/;
+  /^\s*(?:[rRuUbB]|[bB][rR]|[rR][bB])?("""|'''|"|')\s*\1\s*(?:,\s*)?$/;
 
 const pythonMarshalLoads = defineRule({
   id: 'repo/python-marshal-loads',
