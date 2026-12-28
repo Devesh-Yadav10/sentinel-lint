@@ -1706,7 +1706,9 @@ maintained sanitizer.
 In a test, a fixture or a benchmark that writes the whole value itself, the finding is a
 warning. In a plain `<script>` block on an HTML test page, this includes an inline
 list of quoted strings with a quoted separator as the only argument of
-`document.write`. A variable in that list or as its separator keeps the error. See
+`document.write`. A variable in that list or as its separator keeps the error. So does a
+`<` or `>` before the call in the same block, and a page with `<svg>`, `<math>`,
+`<frameset>` or a broken comment such as `<!-->`. See
 [Findings in tests](configuration.md#findings-in-tests).
 
 ## repo/child-process-injection
@@ -1767,8 +1769,8 @@ address with a login or a query, a random looking value, a long number and four 
 words in a row are not harmless. A simple password under a name that says nothing about
 it, as in `COLOR=hunter`, cannot be told from a setting. When a
 line cannot be read, or a comment holds a value that may be a secret, the file is
-reported at its first harmless setting. A file with only empty values and placeholders
-is not reported.
+reported at its first harmless setting. A file without a harmless setting is not reported
+then, and neither is one with only empty values and placeholders.
 
 Example and sample files are also scanned. Empty values, `true` and `false`,
 obvious placeholders, local addresses such as `http://localhost:8080/api`,

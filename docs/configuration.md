@@ -76,7 +76,9 @@ A value is written in the file when it is only text and numbers, as in
 `const code = "1 + 1"; eval(code)`. Such pieces may be joined with `+`, in a template or in
 a condition. In a plain `<script>` block on an HTML test page, a call such as
 `document.write(["a", "b"].join(""))` also gets a warning when every item and the
-separator are quoted strings in the call. Values from the network, a file, an artifact
+separator are quoted strings in the call. It stays an error when a `<` or `>` stands before
+it in the same block, or when the page holds `<svg>`, `<math>`, `<frameset>` or a broken
+comment such as `<!-->`. Values from the network, a file, an artifact
 or a message stay errors. So do parameters, imports, `var`, stored lists, objects,
 properties and unknown call results. An assignment that can carry an earlier variable
 value also stays an error, including `+=`, `||=`, `??=`, chained assignments and

@@ -13,6 +13,9 @@ const NAME_CHAR_RE = /[\w$\u200c\u200d]|[^\x00-\x7f]/;
 const WORD_BEFORE_RE = /(?<![\w$.])[a-z]+$/;
 // "import a", "import { b as a }", "function a", "class a" and what TypeScript declares.
 const BINDING_WORDS = new Set(['function', 'class', 'import', 'as', 'var', 'enum', 'type', 'interface', 'namespace', 'module']);
+/** An assignment to a name in brackets or with a type, such as "(a) = b", "a! = b" and "(a as any) += b". */
+const WRAPPED_ASSIGNMENT_RE =
+  /^(?=[!)]|as\s)(?:!(?!=)|as\s+[\w$.]+)?(?:\s{0,16}\))*\s{0,16}(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])/;
 const ASSIGNMENT_RE = /^(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])/;
 const LOOP_OR_IMPORT_RE = /^(?:of|in|from)(?![\w$])/;
 // What may stand behind the bracket that closes a list of parameters, and behind a pattern
@@ -87,6 +90,7 @@ function fixedNameCheck(code, isFixedValue) {
       const word = WORD_BEFORE_RE.exec(code.slice(Math.max(0, last - 20), last + 1))?.[0];
       const next = skipBlanks(end);
       const behind = code.slice(next, next + LOOK_AHEAD);
+      if (WRAPPED_ASSIGNMENT_RE.test(code.slice(next, next + 100))) return [];
       if (BINDING_WORDS.has(word) || code[last] === '*' || behind.startsWith('=>') || LOOP_OR_IMPORT_RE.test(behind)) return [];
       const assignment = ASSIGNMENT_RE.exec(behind)?.[0];
       if (word === 'const' || word === 'let') {

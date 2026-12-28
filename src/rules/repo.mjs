@@ -464,7 +464,8 @@ function fixedPartEnd(text, start, getCode, isFixedName) {
     while (index < text.length && /\s/.test(text[index])) {
       if (/[\r\n\u2028\u2029]/.test(text[index])) lineBreak = true;
       index += 1;
-      if (index - blankStart > MAX_REGEXP_CALL_LENGTH) return -1;
+      // Behind a whole value nothing is read again, so a long comment there is fine.
+      if (expectOperand && index - blankStart > MAX_REGEXP_CALL_LENGTH) return -1;
     }
     if (index >= text.length) return !expectOperand && stack.length === 1 ? index : -1;
 
@@ -593,7 +594,7 @@ const QUOTED_HTML = `(?=["'])${PLAIN_HTML_STRING.source}`;
 const JOINED_HTML_RE = new RegExp(String.raw`^\s*\[\s*${QUOTED_HTML}(?:\s*,\s*${QUOTED_HTML})*\s*\]\.join\(\s*${QUOTED_HTML}\s*\)\s*\)`);
 const HTML_RAW_TEXT = new Set(['iframe', 'noembed', 'noframes', 'noscript', 'style', 'textarea', 'title', 'xmp']);
 // Malformed comments and foreign content can give a script a different meaning in a browser.
-const UNSAFE_HTML_CONTEXT_RE = /<!-->|<!--->|--!>|<(?:svg|math)(?=[\s/>])/i;
+const UNSAFE_HTML_CONTEXT_RE = /<!-->|<!--->|--!>|<(?:svg|math|frameset)(?=[\s/>])/i;
 const DOCTYPE_RE = /<!DOCTYPE\s+html\s*>/iy;
 
 /**
@@ -609,7 +610,7 @@ function plainScriptRanges(text) {
   let open = null;
 
   function readTag(start) {
-    const head = /^<(\/?)([A-Za-z][A-Za-z0-9:-]*)/.exec(text.slice(start, start + 128));
+    const head = /^<(\/?)([A-Za-z][^\t\n\f\r />]*)/.exec(text.slice(start, start + 128));
     if (head === null) return null;
     const name = head[2].toLowerCase();
     let quote = '';
@@ -619,6 +620,8 @@ function plainScriptRanges(text) {
       if (quote !== '') {
         if (char === quote) quote = '';
       } else if (char === '"' || char === "'") {
+        // A browser takes a quote in any other place for a part of the name or value.
+        if (!/=\s*$/.test(text.slice(end - 8, end))) return { valid: false };
         quote = char;
       } else if (char === '<') {
         return { valid: false };

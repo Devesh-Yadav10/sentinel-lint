@@ -197,6 +197,12 @@ test('a test page that joins only quoted strings in document.write gets a warnin
     `--!><script>document.write(['a&#39; + name + &#39;b'].join(''))</script>`,
     `<svg><script>document.write(['a&#39; + name + &#39;b'].join(''))</script></svg>`,
     `<math><script>document.write(['a&#39; + name + &#39;b'].join(''))</script></math>`,
+    `<frameset><script>document.write(['a'].join(''))</script></frameset>`,
+    // Here a browser sees a button and no script.
+    ...['<style.x>', '<title.a>', '<script_x>', '<p a">', '<p a=x"y>'].map(
+      (tag) => `${tag}<button onclick="</style></title></script_x><script>document.write(['a&#39; + name + &#39;b'].join(''))</script>">w</button>`
+    ),
+    `<script>if (a > 0) b(); document.write(['a', 'b'].join(''))</script>`,
     page("['a', 'b'].map(load).join('')"),
   ];
   for (const file of ['test/index.html', 'test/index.htm']) {
@@ -205,6 +211,8 @@ test('a test page that joins only quoted strings in document.write gets a warnin
     assert.deepEqual(await reportedLines(t, HTML, fixed, file, { config: { lowerTestFindings: false } }), allAs(fixed, 'error'));
   }
   assert.deepEqual(await reportedLines(t, HTML, fixed, 'index.html'), allAs(fixed, 'error'));
+  const plain = [`<p class = "a" id='b'>c</p><style>a > b {}</style>${page("['a', 'b'].join('')")}`];
+  assert.deepEqual(await reportedLines(t, HTML, plain, 'test/index.html'), allAs(plain, 'warning'));
   const ranges = await scanTree(t, { 'test/index.html': '<script>document.write([\'a\'].join(\'\'))</script>\n<script>document.write([\'b\'].join(\'\'))</script>\n' });
   assert.deepEqual(byRule(ranges, HTML).map(({ severity }) => severity), ['warning', 'warning']);
   const script = ["document.write(['a', 'b'].join(''));"];
@@ -297,6 +305,7 @@ test('only a name that never holds anything but text from the test lowers a find
     'const part = "a";\nconst code = part + 1;\nrun(() => { eval("(" + code + ")"); });',
     'const name = "a";\neval(`${name} = 1`);',
     'let code = "a";\ncode += "b";\ncode = wide ? "c" : `d`;\neval(code);',
+    'let code = "a";\nif (code != "b" && (code) !== "c") code = "d";\neval(code);',
     'run(() => { const code = "a"; eval(code); });\nrun(() => { const code = "b"; eval(code); });',
     'const code = "a";\nlog(code, other.code, { code: 1 });\neval(code);',
   ];
@@ -314,6 +323,8 @@ test('only a name that never holds anything but text from the test lowers a find
     'let code = "a";\ncode = load();\neval(code);',
     'let code = "a";\ncode ||= load();\neval(code);',
     'let code = "a";\n[code] = load();\neval(code);',
+    'let code = "a";\n(code) = load();\neval(code);',
+    'let code = "a";\n((code)) += load();\neval(code);',
     'let code = "a";\n({ a: { b: [code] } } = load());\neval(code);',
     'let code = "a";\n({ code = "b" } = load());\neval(code);',
     'let code = "a";\nfor (code of list) eval(code);',
@@ -342,6 +353,8 @@ test('only a name that never holds anything but text from the test lowers a find
   assert.deepEqual(await reportedLines(t, EVAL, kept, 'tests/app.test.js'), allAs(kept, 'error'));
   const typed = ['const code = "a";\nconst run = (a: { b: string; c: string }, code: string): void => eval(code);', 'const code = "a";\nfunction run(code?: string) { eval(code); }'];
   assert.deepEqual(await reportedLines(t, EVAL, typed, 'tests/app.test.ts'), allAs(typed, 'error'));
+  const wrapped = ['code! = load();', '(code as any) = load();', '(<any>code) = load();'].map((line) => `let code = "a";\n${line}\neval(code);`);
+  assert.deepEqual(await reportedLines(t, EVAL, wrapped, 'tests/app.test.ts'), allAs(wrapped, 'error'));
   const html = ['const html = "<p>";\nconst a = <p dangerouslySetInnerHTML={{ __html: html }} />;', 'const html = "<p>";\ndocument.write(html, "a");'];
   assert.deepEqual(await reportedLines(t, HTML, html, 'tests/app.test.jsx'), allAs(html, 'warning'));
   // In a component and on a page the markup can set a name.
@@ -437,6 +450,13 @@ test('repo/dangerous-html-sink leaves numbers and fixed text on both sides of a 
     'button.innerHTML = name || (open ? "a" : "b");',
     'button.innerHTML = source.innerHTML;',
   ];
+  assert.deepEqual(await reportedLines(t, HTML, kept), allAs(kept, 'error'));
+});
+
+test('repo/dangerous-html-sink leaves fixed text clean when a long comment follows it', async (t) => {
+  const comment = `/** ${'word '.repeat(400)}*/`;
+  assert.deepEqual(await reportedLines(t, HTML, [`el.innerHTML = ""\n${comment}\nfunction f() {}`, `el.innerHTML = "" ${comment};`]), []);
+  const kept = [`el.innerHTML = "" ${comment} + name;`];
   assert.deepEqual(await reportedLines(t, HTML, kept), allAs(kept, 'error'));
 });
 
