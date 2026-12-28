@@ -42,7 +42,7 @@ const INPUTS = {
   'SSL names in Python': ['a.py', `import ssl\n${fill('a = ssl._create_unverified_context\n')}`],
   'open SSL assignments in Python': ['a.py', `import ssl\n${fill('ssl._create_default_https_context = (')}`],
   'joined lines in Python': ['a.py', `import ssl\n${fill('ssl \\\n')}`],
-  'long dotted names in Python': ['a.py', fill('a . ')],
+  'long dotted names in Python': ['a.py', `import flask, hashlib, marshal, shelve, tempfile, xml  # mktemp, debug=True\n${fill('a . ')}`],
   'nested exec calls': ['a.js', `child_process ${fill('exec(')}`],
   'tests that never close': ['.github/workflows/a.yml', shellStep(fill('[[ $T && '))],
   'copies of one descriptor on a nested block': [
@@ -197,7 +197,7 @@ const LARGE_INPUTS = {
   'indented here-documents that never end': ['Dockerfile', `FROM a\n${lines('RUN <<-a\n', 2 * HALF)}`],
   'digits before a here-document': ['Dockerfile', `FROM a\nRUN sh ${lines('1', 2 * HALF)} <<a\na\n`],
   'scripts in scripts': ['Dockerfile', `FROM a\nRUN curl ${lines('sh -c "sh -c \'', 2 * HALF)}\n`],
-  'regular expressions that never close': ['a.js', lines(' /[', 2 * HALF)],
+  'regular expressions that never close': ['a.js', `eval;${lines(' /[', 2 * HALF)}`],
 };
 
 function staysFast(name, [file, text, limited = false]) {
