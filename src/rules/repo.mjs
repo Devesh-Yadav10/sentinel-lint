@@ -1142,6 +1142,8 @@ function isHarmlessSetting(name, value) {
   if (DOTENV_SECRET_NAME_RE.test(name)) return false;
   // The default in ${NAME:-default} is written in the file too.
   const plain = value.replace(/\$\{[A-Za-z_]\w*(?::?-([^${}]*))?\}/g, (_, fallback) => fallback ?? '');
+  // A US social security number is a secret whatever the name of the setting says.
+  if (/^\d{3}-\d{2}-\d{4}$/.test(plain)) return false;
   // SEC is short for seconds or for secret. A plain number is a time only when the rest of the name says so.
   if (/(?:^|_)sec$/i.test(name) && !/^\d+\s*(?:s|sec|secs|seconds?|ms|m|mins?|minutes?|h|hrs?|hours?|d|days?)$/i.test(plain)
     && !(/^\d+(?:\.\d+)?$/.test(plain) && /time|delay|interval|ttl|expir|wait|retr|cache|duration|period|(?:^|_)age|poll|refresh|window|sleep|limit|backoff|grace|keep_?alive/i.test(name))) return false;
