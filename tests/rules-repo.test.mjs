@@ -1832,6 +1832,11 @@ test('repo/python-jwt-decode-verify-false flags verify=False and verify_signatur
   assert.equal(findings[0].severity, 'error');
   assert.equal(findings[0].cwe, 'CWE-347');
   assert.equal(findings[0].docsUrl, 'docs/rules.md#repopython-jwt-decode-verify-false');
+  assert.match(findings[0].message, /skips the signature check, so anyone can forge the claims/);
+  // PyJWT 2 still checks the signature, so the message must not claim a bypass there.
+  assert.match(findings[2].message, /skips the signature check in PyJWT 1\.x and is ignored by PyJWT 2/);
+  // With both, the options count in every version.
+  assert.match(findings[4].message, /skips the signature check, so anyone can forge the claims/);
 });
 
 test('repo/python-jwt-decode-verify-false reads aliases, imported names, multiline calls and CRLF', async (t) => {

@@ -2228,16 +2228,18 @@ function jwtDecodeVerifyFalseCalls(masked, text, onLimit) {
       scanned += length;
     });
     const argsStart = openParen + 1;
+    let problem = null;
     for (const { offset, part } of maskedArguments(maskedArgs)) {
-      if (JWT_VERIFY_FALSE_ARG_RE.test(part)) {
-        hits.push({ index: start, form: 'verify=False' });
+      if (optionsDisablesJwtSignature(part, text, argsStart + offset)) {
+        problem =
+          'options={"verify_signature": False}, which skips the signature check, so anyone can forge the claims';
         break;
       }
-      if (optionsDisablesJwtSignature(part, text, argsStart + offset)) {
-        hits.push({ index: start, form: 'options={"verify_signature": False}' });
-        break;
+      if (JWT_VERIFY_FALSE_ARG_RE.test(part)) {
+        problem = 'verify=False, which skips the signature check in PyJWT 1.x and is ignored by PyJWT 2';
       }
     }
+    if (problem) hits.push({ index: start, problem });
   }
   return hits;
 }
@@ -2250,7 +2252,7 @@ const pythonJwtDecodeVerifyFalse = defineRule({
   cwe: 'CWE-347',
   docsUrl: DOCS + 'repopython-jwt-decode-verify-false',
   rationale:
-    'Passing verify=False or options={"verify_signature": False} to jwt.decode skips cryptographic signature verification, allowing an attacker to forge arbitrary JWT claims.',
+    'With options={"verify_signature": False}, and in PyJWT 1.x also with verify=False, jwt.decode does not check the signature, so an attacker can forge any claim. PyJWT 2 ignores verify=False.',
   fix: 'Remove verify=False and verify_signature: False from jwt.decode, and pass the verification key with an explicit algorithms list such as algorithms=["HS256"].',
   appliesTo: ['**/*.py'],
   check(ctx) {
@@ -2263,7 +2265,7 @@ const pythonJwtDecodeVerifyFalse = defineRule({
       );
     });
     const findings = [];
-    for (const { index, form } of calls) {
+    for (const { index, problem } of calls) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
         reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
         break;
@@ -2272,7 +2274,7 @@ const pythonJwtDecodeVerifyFalse = defineRule({
       findings.push({
         line,
         column,
-        message: `jwt.decode is called with ${form}, which skips JWT signature verification and lets attackers forge token claims. Pass a verification key and an explicit algorithms list instead.`,
+        message: `jwt.decode is called with ${problem}. Pass a verification key and an explicit algorithms list instead.`,
       });
     }
     return findings;
