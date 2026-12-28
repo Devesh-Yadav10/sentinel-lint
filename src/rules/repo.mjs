@@ -579,6 +579,90 @@ function hasFixedArguments(text, start, getCode, isFixedName) {
 // a quoted separator and both closing parentheses, with no other argument or operator.
 const QUOTED_HTML = `(?=["'])${PLAIN_HTML_STRING.source}`;
 const JOINED_HTML_RE = new RegExp(String.raw`^\s*\[\s*${QUOTED_HTML}(?:\s*,\s*${QUOTED_HTML})*\s*\]\.join\(\s*${QUOTED_HTML}\s*\)\s*\)`);
+const HTML_RAW_TEXT = new Set(['iframe', 'noembed', 'noframes', 'noscript', 'style', 'textarea', 'title', 'xmp']);
+
+/**
+ * Ranges inside literal <script> elements. This is deliberately not a complete HTML
+ * parser. If a tag or comment cannot be read, it returns no ranges, so the test-only
+ * allowance stays an error. Tags inside quoted attributes and raw text elements are
+ * skipped rather than mistaken for script elements.
+ */
+function plainScriptRanges(text) {
+  const ranges = [];
+  let at = 0;
+  let open = null;
+
+  function readTag(start) {
+    const head = /^<(\/?)([A-Za-z][A-Za-z0-9:-]*)/.exec(text.slice(start, start + 128));
+    if (head === null) return null;
+    const name = head[2].toLowerCase();
+    let quote = '';
+    let end = start + head[0].length;
+    for (; end < text.length; end += 1) {
+      const char = text[end];
+      if (quote !== '') {
+        if (char === quote) quote = '';
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '<') {
+        return { valid: false };
+      } else if (char === '>') {
+        break;
+      }
+    }
+    if (end >= text.length || quote !== '') return { valid: false };
+    return {
+      valid: true,
+      closing: head[1] === '/',
+      name,
+      end: end + 1,
+      plain: name === 'script' && /^<script>$/i.test(text.slice(start, end + 1)),
+    };
+  }
+
+  while (at < text.length) {
+    if (open !== null) {
+      const closeRe = new RegExp(`</${open.name}(?=[\\s/>])`, 'ig');
+      closeRe.lastIndex = at;
+      const found = closeRe.exec(text);
+      if (found === null) return [];
+      const tag = readTag(found.index);
+      if (tag === null || tag.valid === false || !tag.closing || tag.name !== open.name) return [];
+      if (open.plain) ranges.push({ from: open.from, to: found.index });
+      at = tag.end;
+      open = null;
+      continue;
+    }
+
+    const start = text.indexOf('<', at);
+    if (start === -1) break;
+    if (text.startsWith('<!--', start)) {
+      const end = text.indexOf('-->', start + 4);
+      if (end === -1) return [];
+      at = end + 3;
+      continue;
+    }
+    const doctypeEnd = text.indexOf('>', start);
+    if (doctypeEnd !== -1 && /^<!DOCTYPE\s+html\s*>$/i.test(text.slice(start, doctypeEnd + 1))) {
+      at = doctypeEnd + 1;
+      continue;
+    }
+    const tag = readTag(start);
+    if (tag === null) {
+      // A less-than sign in text is not a tag. Declarations, processing
+      // instructions and malformed end tags are left out conservatively.
+      if (text[start + 1] === '!' || text[start + 1] === '?' || text[start + 1] === '/') return [];
+      at = start + 1;
+      continue;
+    }
+    if (tag.valid === false) return [];
+    at = tag.end;
+    if (!tag.closing && (tag.name === 'script' || HTML_RAW_TEXT.has(tag.name))) {
+      open = { name: tag.name, from: at, plain: tag.plain };
+    }
+  }
+  return open === null ? ranges : [];
+}
 
 // "dangerouslySetInnerHTML={{ __html:", the same as a property, and the property alone.
 const HTML_PROP_RE = /\s*(?:=\s*\{|:)\s*(?:(\{)\s*(?:__html|"__html"|'__html')\s*:)?/y;
@@ -678,6 +762,7 @@ const dangerousHtmlSink = defineRule({
 
     const { getText, getCode, inTest } = valueReader(ctx, source, isMarkupFile(ctx.file) ? null : masked);
     const noNames = () => false;
+    let scriptRanges;
 
     // `isFixed` gets the start and the end of what the expression found.
     const sinks = [
@@ -696,12 +781,16 @@ const dangerousHtmlSink = defineRule({
         name: 'document.write()',
         regex: /\bdocument\.write(?:ln)?\s*\(/g,
         isFixed: (start, end, isFixedName) => hasFixedArguments(getText(), end, getCode, isFixedName),
-        isTestPageList: (start, end) =>
-          /\.html?$/i.test(ctx.file.name) &&
-          ctx.text.startsWith('document.write(', start) &&
-          // In an event attribute the browser can turn a character reference into a quote.
-          /<script>[^<>]*$/i.test(ctx.text.slice(Math.max(0, start - MAX_REGEXP_CALL_LENGTH), start)) &&
-          JOINED_HTML_RE.test(ctx.text.slice(end, end + MAX_REGEXP_CALL_LENGTH)),
+        isTestPageList: (start, end) => {
+          if (!/\.html?$/i.test(ctx.file.name) || !ctx.text.startsWith('document.write(', start)) return false;
+          if (!JOINED_HTML_RE.test(ctx.text.slice(end, end + MAX_REGEXP_CALL_LENGTH))) return false;
+          scriptRanges ??= plainScriptRanges(ctx.text);
+          // An event attribute can turn a character reference into a quote. Only a
+          // parsed script range, with no markup before the call, can lower this finding.
+          return scriptRanges.some(
+            ({ from, to }) => from <= start && start < to && !/[<>]/.test(ctx.text.slice(from, start)),
+          );
+        },
       },
     ];
 

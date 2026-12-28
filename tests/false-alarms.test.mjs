@@ -190,6 +190,7 @@ test('a test page that joins only quoted strings in document.write gets a warnin
     page("['a', 'b'].join('' + name)"),
     page("['a', 'b'].join('' /* separator */)"),
     `<button onclick="document.write(['a&#39; + name + &#39;b'].join(''))">write</button>`,
+    `<button data-x="<script>" onclick="document.write(['a&#39; + name + &#39;b'].join(''))">write</button>`,
     page("['a', 'b'].map(load).join('')"),
   ];
   for (const file of ['test/index.html', 'test/index.htm']) {
