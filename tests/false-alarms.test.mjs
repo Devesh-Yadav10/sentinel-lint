@@ -325,6 +325,14 @@ test('only a name that never holds anything but text from the test lowers a find
     'let code = "a";\n[code] = load();\neval(code);',
     'let code = "a";\n(code) = load();\neval(code);',
     'let code = "a";\n((code)) += load();\neval(code);',
+    // Blanks never change what a line does, however many there are.
+    ...[' '.repeat(17), '\n'.repeat(17), ' '.repeat(100)].flatMap((gap) => [
+      `let code = "a";\n(code)${gap}= load();\neval(code);`,
+      `let code = "a";\n((code)${gap})${gap}+= load();\neval(code);`,
+    ]),
+    'let code = "a";\nfor ((code) of load()) eval(code);',
+    'let code = "a";\n[(code)] = load();\neval(code);',
+    'let code = "a";\n({ a: (code) } = load());\neval(code);',
     'let code = "a";\n({ a: { b: [code] } } = load());\neval(code);',
     'let code = "a";\n({ code = "b" } = load());\neval(code);',
     'let code = "a";\nfor (code of list) eval(code);',
@@ -353,7 +361,7 @@ test('only a name that never holds anything but text from the test lowers a find
   assert.deepEqual(await reportedLines(t, EVAL, kept, 'tests/app.test.js'), allAs(kept, 'error'));
   const typed = ['const code = "a";\nconst run = (a: { b: string; c: string }, code: string): void => eval(code);', 'const code = "a";\nfunction run(code?: string) { eval(code); }'];
   assert.deepEqual(await reportedLines(t, EVAL, typed, 'tests/app.test.ts'), allAs(typed, 'error'));
-  const wrapped = ['code! = load();', '(code as any) = load();', '(<any>code) = load();'].map((line) => `let code = "a";\n${line}\neval(code);`);
+  const wrapped = ['code! = load();', '(code as any) = load();', '(<any>code) = load();', '(code as Record<string, any>) = load();', '((code!) satisfies string) = load();', `(code${' '.repeat(40)}as${' '.repeat(40)}any) = load();`].map((line) => `let code = "a";\n${line}\neval(code);`);
   assert.deepEqual(await reportedLines(t, EVAL, wrapped, 'tests/app.test.ts'), allAs(wrapped, 'error'));
   const html = ['const html = "<p>";\nconst a = <p dangerouslySetInnerHTML={{ __html: html }} />;', 'const html = "<p>";\ndocument.write(html, "a");'];
   assert.deepEqual(await reportedLines(t, HTML, html, 'tests/app.test.jsx'), allAs(html, 'warning'));

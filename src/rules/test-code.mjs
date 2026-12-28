@@ -13,16 +13,15 @@ const NAME_CHAR_RE = /[\w$\u200c\u200d]|[^\x00-\x7f]/;
 const WORD_BEFORE_RE = /(?<![\w$.])[a-z]+$/;
 // "import a", "import { b as a }", "function a", "class a" and what TypeScript declares.
 const BINDING_WORDS = new Set(['function', 'class', 'import', 'as', 'var', 'enum', 'type', 'interface', 'namespace', 'module']);
-/** An assignment to a name in brackets or with a type, such as "(a) = b", "a! = b" and "(a as any) += b". */
-const WRAPPED_ASSIGNMENT_RE =
-  /^(?=[!)]|as\s)(?:!(?!=)|as\s+[\w$.]+)?(?:\s{0,16}\))*\s{0,16}(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])/;
 const ASSIGNMENT_RE = /^(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])/;
+// "a as b" and "a satisfies b" in TypeScript.
+const TYPE_WORD_RE = /^(?:as|satisfies)\s/;
 const LOOP_OR_IMPORT_RE = /^(?:of|in|from)(?![\w$])/;
 // What may stand behind the bracket that closes a list of parameters, and behind a pattern
 // that takes a value apart.
 const BEHIND_PARAMETERS_RE = /^(?:=>|[{:])/;
 const BEHIND_PATTERN_RE = /^(?:=(?!=)|(?:of|in|from)(?![\w$]))/;
-const LOOK_AHEAD = 6;
+const LOOK_AHEAD = 10;
 // For one file, so that a scan stays fast. Behind a limit a name counts as unknown.
 const MAX_NAMES = 200;
 const MAX_STEPS = 4_000_000;
@@ -75,6 +74,22 @@ function fixedNameCheck(code, isFixedValue) {
     return false;
   }
 
+  /** The offset behind brackets and types around a name, such as "(a) = b", "a! = b" and "(a as any) += b". */
+  function skipWrapping(from) {
+    let at = from;
+    while (steps <= MAX_STEPS) {
+      if (code[at] === ')' || (code[at] === '!' && code[at + 1] !== '=')) at += 1;
+      else if (TYPE_WORD_RE.test(code.slice(at, at + LOOK_AHEAD))) {
+        const end = endOfBlock(at, true);
+        if (code[end] !== ')') return at;
+        at = end + 1;
+      } else return at;
+      steps += 1;
+      at = skipBlanks(at);
+    }
+    return at;
+  }
+
   /** The blocks where the name holds fixed text, or none. */
   function findScopes(name) {
     const declared = [];
@@ -90,7 +105,12 @@ function fixedNameCheck(code, isFixedValue) {
       const word = WORD_BEFORE_RE.exec(code.slice(Math.max(0, last - 20), last + 1))?.[0];
       const next = skipBlanks(end);
       const behind = code.slice(next, next + LOOK_AHEAD);
-      if (WRAPPED_ASSIGNMENT_RE.test(code.slice(next, next + 100))) return [];
+      const wrapped = skipWrapping(next);
+      if (wrapped !== next) {
+        const outside = code.slice(wrapped, wrapped + LOOK_AHEAD);
+        if (ASSIGNMENT_RE.test(outside) || LOOP_OR_IMPORT_RE.test(outside)) return [];
+        if (',]}'.includes(outside[0] ?? ';') && isInPattern(wrapped)) return [];
+      }
       if (BINDING_WORDS.has(word) || code[last] === '*' || behind.startsWith('=>') || LOOP_OR_IMPORT_RE.test(behind)) return [];
       const assignment = ASSIGNMENT_RE.exec(behind)?.[0];
       if (word === 'const' || word === 'let') {
