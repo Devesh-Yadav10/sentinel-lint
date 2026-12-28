@@ -227,6 +227,7 @@ export function maskHtmlComments(text) {
  * True when the text has all of the words. A mask blanks parts of a text and never adds to it,
  * so a word that a rule looks for in masked text has to be in the file. Most files do not have
  * it, and asking takes a small part of the time that the mask takes.
+ * When a rule learns to find something new, its words belong into this check as well.
  */
 function hasWords(text, ...words) {
   return words.every((word) => text.includes(word));
