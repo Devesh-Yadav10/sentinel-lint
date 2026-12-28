@@ -9,13 +9,13 @@ import { isTestFile } from '../test-files.mjs';
 
 const TEST_NOTE = 'By its path this file is a test, a fixture or a benchmark, and the value is written in it.';
 
-const NAME_CHAR_RE = /[\w$\u200c\u200d]|[^\x00-\x7f]/;
+const NAME_CHAR_RE = /[\w$\u200c\u200d]|[^\x00-\x7f\s]/;
 const WORD_BEFORE_RE = /(?<![\w$.])[a-z]+$/;
 // "import a", "import { b as a }", "function a", "class a" and what TypeScript declares.
 const BINDING_WORDS = new Set(['function', 'class', 'import', 'as', 'var', 'enum', 'type', 'interface', 'namespace', 'module']);
 const ASSIGNMENT_RE = /^(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])/;
 // "a as b" and "a satisfies b" in TypeScript.
-const TYPE_WORD_RE = /^(?:as|satisfies)\s/;
+const TYPE_WORD_RE = /^(?:as|satisfies)(?![\w$])/;
 const LOOP_OR_IMPORT_RE = /^(?:of|in|from)(?![\w$])/;
 // What may stand behind the bracket that closes a list of parameters, and behind a pattern
 // that takes a value apart.
@@ -108,8 +108,13 @@ function fixedNameCheck(code, isFixedValue) {
       const wrapped = skipWrapping(next);
       if (wrapped !== next) {
         const outside = code.slice(wrapped, wrapped + LOOK_AHEAD);
-        if (ASSIGNMENT_RE.test(outside) || LOOP_OR_IMPORT_RE.test(outside)) return [];
-        if (',]}'.includes(outside[0] ?? ';') && isInPattern(wrapped)) return [];
+        if (ASSIGNMENT_RE.test(outside)) return [];
+        let before = last - 1;
+        while (before >= 0 && /\s/.test(code[before])) before -= 1;
+        // In "f(a)" and "f(b, a)" the name is handed to a call, so the bracket does not wrap a target.
+        const isArgument = code[last] === ',' || (code[last] === '(' && /[\w$)\]]/.test(code[before] ?? ' '));
+        if (!isArgument && LOOP_OR_IMPORT_RE.test(outside)) return [];
+        if (!isArgument && ',]}'.includes(outside[0] ?? ';') && isInPattern(wrapped)) return [];
       }
       if (BINDING_WORDS.has(word) || code[last] === '*' || behind.startsWith('=>') || LOOP_OR_IMPORT_RE.test(behind)) return [];
       const assignment = ASSIGNMENT_RE.exec(behind)?.[0];
