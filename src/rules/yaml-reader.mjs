@@ -46,8 +46,9 @@ const DOUBLE_QUOTED_ESCAPES = new Map([
 ]);
 
 function isBreakCode(code) {
-  // YAML 1.2 keeps NEL and the Unicode line and paragraph separators as text.
-  return code === 10 || code === 13;
+  // YAML 1.2 keeps the last three as text. The parsers of the GitHub runner (YamlDotNet) and Docker Compose (go-yaml)
+  // still end a line there, so what follows is active.
+  return code === 10 || code === 13 || code === 0x85 || code === 0x2028 || code === 0x2029;
 }
 
 function isBlankCode(code) {
@@ -566,7 +567,7 @@ export function readYaml(input, options = {}) {
 
   /** Header of a literal or folded block, or null when this is ordinary text. */
   function blockHeader() {
-    const match = /^[|>](?:([+-])([1-9])?|([1-9])([+-])?)?(?=[ \t\r\n]|$)/.exec(text.slice(pos, pos + 4));
+    const match = /^[|>](?:([+-])([1-9])?|([1-9])([+-])?)?(?=[ \t\r\n\u0085\u2028\u2029]|$)/.exec(text.slice(pos, pos + 4));
     if (match === null) return null;
     let index = pos + match[0].length;
     while (index < size && isBlankCode(text.charCodeAt(index))) index += 1;

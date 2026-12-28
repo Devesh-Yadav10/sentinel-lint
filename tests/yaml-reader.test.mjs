@@ -8,17 +8,17 @@ import { byRule, scanTree } from './helpers.mjs';
 const WORKFLOW = '.github/workflows/example.yml';
 const HEAD = 'on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n';
 
-test('Unicode separators in a YAML comment do not start a step or a service setting', async (t) => {
+test('a Unicode separator ends a comment, as it does for the GitHub runner and Docker Compose', async (t) => {
   const text = HEAD + '      # old\u2028      - uses: vendor/tool@v1\n      - run: echo ok\n';
   const result = await scanTree(t, {
     [WORKFLOW]: text,
     'compose.yml': 'services:\n  web:\n    image: alpine\n    # old\u0085    privileged: true\n',
     '.gitlab-ci.yml': 'build:\n  # old\u2029  image: alpine\n  script: echo ok\n',
   });
-  assert.deepEqual(byRule(result, 'actions/unpinned-action'), []);
-  assert.deepEqual(byRule(result, 'container/privileged-mode'), []);
-  assert.deepEqual(byRule(result, 'gitlab/mutable-image-tag'), []);
-  assert.equal(readWorkflow(text).steps.length, 1);
+  assert.equal(byRule(result, 'actions/unpinned-action').length, 1);
+  assert.equal(byRule(result, 'container/privileged-mode').length, 1);
+  assert.equal(byRule(result, 'gitlab/mutable-image-tag').length, 1);
+  assert.equal(readWorkflow(text).steps.length, 2);
 });
 
 test('a document cannot borrow an image from an anchor in the previous document', async (t) => {
