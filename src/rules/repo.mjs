@@ -1142,8 +1142,9 @@ function isHarmlessSetting(name, value) {
   if (DOTENV_SECRET_NAME_RE.test(name)) return false;
   // The default in ${NAME:-default} is written in the file too.
   const plain = value.replace(/\$\{[A-Za-z_]\w*(?::?-([^${}]*))?\}/g, (_, fallback) => fallback ?? '');
-  // A name ending in _SEC holds a secret unless the value is clearly a count of seconds.
-  if (/(?:^|_)sec$/i.test(name) && !/^\d+(?:\s*(?:s|sec|secs|second|seconds|ms|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days))?$/i.test(plain)) return false;
+  // SEC is short for seconds or for secret. A plain number is a time only when the rest of the name says so.
+  if (/(?:^|_)sec$/i.test(name) && !/^\d+\s*(?:s|sec|secs|seconds?|ms|m|mins?|minutes?|h|hrs?|hours?|d|days?)$/i.test(plain)
+    && !(/^\d+(?:\.\d+)?$/.test(plain) && /time|delay|interval|ttl|expir|wait|retr|cache|duration|period|(?:^|_)age|poll|refresh|window|sleep|limit|backoff|grace|keep_?alive/i.test(name))) return false;
   if (plain !== '' && (!DOTENV_SETTING_RE.test(plain) || looksRandomEncoded(plain))) return false;
   // Four words can be a pass phrase. The address of a topic of ntfy.sh is all that its messages need.
   if (/\S\s+\S+\s+\S+\s+\S/.test(plain) || /\bntfy\b/i.test(plain)) return false;

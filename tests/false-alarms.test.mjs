@@ -649,6 +649,8 @@ test('repo/committed-dotenv leaves a file with only harmless settings clean', as
     'SSN=123-45-6789',
     'EMPLOYEE_SSN=123-45-6789',
     'API_SEC=hunter',
+    'API_SEC=123456',
+    'APP_SEC=20240117',
     'API_SEC=JBSWY3DPEHPK3PXP',
     'SECRET_SEC=Winter24',
   ];
